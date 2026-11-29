@@ -1167,7 +1167,10 @@
     await loadFont();
     const images = {
       fan: await loadImage(report.fan_avatar), member: await loadImage(report.member_avatar),
-      partners: await Promise.all((report.intimacy || []).map((partner) => loadImage(partner.avatar)))
+      // Partner avatars are the shared thumbnails, not copies inside every report: embedding
+      // them tripled the report's size and the server's uplink is small.
+      partners: await Promise.all((report.intimacy || []).map((partner) => loadImage(
+        partner.avatar || (partner.member_pocket_id ? `/api/member-reports/${partner.member_pocket_id}/avatar` : null))))
     };
     const interactive = Boolean(options.interactive);
     const measureCanvas = document.createElement("canvas");

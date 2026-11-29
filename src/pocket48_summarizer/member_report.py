@@ -79,7 +79,6 @@ CATCHPHRASE_TOP_N = 6
 # Visits are counted on both sides, so a pair has the same count in each member's report.
 MUTUAL_METRICS = ("room_to", "room_from", "danmaku_to", "danmaku_from")
 INTIMACY_MIN_INTERACTIONS = 5
-INTIMACY_AVATAR_SIZE = 128
 MOOD_MIN_SESSIONS = 5
 
 
@@ -1118,18 +1117,6 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                     "INSERT OR REPLACE INTO interaction_rankings (id, result_json, generated_at) VALUES (1, ?, ?)",
                     (json.dumps(rankings, ensure_ascii=False), rankings["generated_at"]),
                 )
-        partner_avatars: dict[str, str | None] = {}
-
-        async def partner_avatar(partner: ReportMember) -> str | None:
-            if partner.pocket_id not in partner_avatars:
-                try:
-                    partner_avatars[partner.pocket_id] = (
-                        shrink_avatar(await msg48.fetch_avatar(partner.avatar), INTIMACY_AVATAR_SIZE)
-                        if partner.avatar else None)
-                except (AppError, ValueError, OSError):
-                    partner_avatars[partner.pocket_id] = None
-            return partner_avatars[partner.pocket_id]
-
         for result in reports:
             member = by_id[result["member_pocket_id"]]
             if member_ids and member.pocket_id not in member_ids:
@@ -1138,8 +1125,6 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 result["member_avatar"] = shrink_avatar(await msg48.fetch_avatar(member.avatar)) if member.avatar else None
             except (AppError, ValueError, OSError):
                 result["member_avatar"] = None
-            for row in result["intimacy"]:
-                row["avatar"] = await partner_avatar(by_id[row.pop("member_pocket_id")])
             result["generated_at"] = _now()
             with main_database.connect() as connection:
                 connection.execute("DELETE FROM member_reports WHERE member_pocket_id = ?", (member.pocket_id,))
