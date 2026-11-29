@@ -823,6 +823,31 @@
     return y + 16;
   };
 
+  const INTIMACY_AVATAR = 72;
+  const intimacySection = (p, y, report) => {
+    report.intimacy.forEach((partner, index) => {
+      const x = PAD + 4, top = y + 20, h = INTIMACY_AVATAR + 32;
+      frame(p, x, top, CW - 8, h, C.navyPanel, index < 3 ? C.pink : C.navyLine);
+      text(p, `${index + 1}`, x + 20, top + 30, 36, index < 3 ? C.pink : C.lightMuted);
+      const avatarX = x + 64, avatarY = top + 16;
+      frame(p, avatarX, avatarY, INTIMACY_AVATAR, INTIMACY_AVATAR, C.navy, C.navyLine);
+      const image = p.images && p.images.partners && p.images.partners[index];
+      if (p.draw && image) {
+        p.ctx.imageSmoothingEnabled = true;
+        p.ctx.imageSmoothingQuality = "high";
+        p.ctx.drawImage(image, avatarX, avatarY, INTIMACY_AVATAR, INTIMACY_AVATAR);
+        p.ctx.imageSmoothingEnabled = false;
+      }
+      const textX = avatarX + INTIMACY_AVATAR + 20;
+      text(p, partner.name, textX, top + 14, 36, C.light);
+      text(p, `${partner.group_name} ${partner.team_name}`.trim(), textX + measure(p, partner.name, 36) + 16, top + 24, 24, C.lightMuted);
+      text(p, `${partner.share.toFixed(1)}%`, x + CW - 28, top + 14, 36, C.pink, "right");
+      text(p, `互动${fmt(partner.count)}次`, textX, top + 62, 24, C.lightMuted);
+      y = top + h + 8;
+    });
+    return y + 16;
+  };
+
   const ROOM_KIND_LABELS = [
     ["text", "文字"], ["image", "图片/表情"], ["audio", "语音"], ["video", "视频"],
     ["gift_reply", "礼物回复"], ["flipcard", "翻牌"], ["live_push", "开播提醒"]
@@ -913,9 +938,15 @@
         yy = monthBars(q, yy + 24, moods.monthly.map((m) => m.month), moods.monthly.map((m) => m.good_share || 0),
           moods.monthly.map((m) => previousGoodShare(m.month)), "每月好心情占比（%）", C.accent, "%", ly);
         yy = moodScoreChart(q, yy, moods.monthly);
-        return rankBars(q, yy, "最常见的状态", moods.emotions.map((emotion) => ({
-          label: emotion.name, value: emotion.count, caption: `${Math.round(emotion.count / moods.sessions * 100)}%`
-        })), false, false);
+        const emotions = [...moods.emotions];
+        const emotionsCompared = emotions.every((emotion) => emotion.beats !== null && emotion.beats !== undefined);
+        if (emotionsCompared) emotions.sort((a, b) => b.beats - a.beats || b.count - a.count);
+        const emotionShare = (emotion) => `占${(emotion.count / moods.sessions * 100).toFixed(1)}%`;
+        return rankBars(q, yy, emotionsCompared ? `她的状态（和${moods.members_compared}位成员比，按超过多少人排序）` : "最常见的状态",
+          emotions.map((emotion) => ({
+            label: emotion.name, value: emotionsCompared ? emotion.beats : emotion.count,
+            caption: emotionsCompared ? `超过${emotion.beats}%的成员 · ${emotionShare(emotion)}` : emotionShare(emotion)
+          })), false, false);
       });
       const topics = moods.topics.filter((topic) => topic.name !== "其他");
       const compared = topics.every((topic) => topic.beats !== null && topic.beats !== undefined);
@@ -1028,6 +1059,14 @@
         return partnerSection(q, yy, report);
       });
     }
+    if (report.intimacy && report.intimacy.length) {
+      section(true, (q, sy, label) => {
+        const yy = chapter(q, sy, true, label, "INTIMACY", "亲密度排名", `第一名：${report.intimacy[0].name}`,
+          `只看次数，爱串门的成员会排在每个人的榜首。亲密度看的是：TA和所有成员的互动里，有百分之多少是和${name}的。`
+            + "互动指互相去对方房间留言、去对方直播发弹幕，次数太少的不参与排名。");
+        return intimacySection(q, yy, report);
+      });
+    }
     if (dark === false) y = divider(p, y, C.cream, C.navy);
     return memberFooter(p, y, report);
   };
@@ -1049,7 +1088,10 @@
 
   const renderPoster = async (canvas, report, options = {}) => {
     await loadFont();
-    const images = { fan: await loadImage(report.fan_avatar), member: await loadImage(report.member_avatar) };
+    const images = {
+      fan: await loadImage(report.fan_avatar), member: await loadImage(report.member_avatar),
+      partners: await Promise.all((report.intimacy || []).map((partner) => loadImage(partner.avatar)))
+    };
     const interactive = Boolean(options.interactive);
     const measureCanvas = document.createElement("canvas");
     const draw = report.kind === "member" ? memberLayout : layout;

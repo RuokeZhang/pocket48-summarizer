@@ -9,8 +9,9 @@ from pocket48_summarizer.annual_report import ReportMember
 from pocket48_summarizer.annual_report_stats import AliasWindow, RoomMessage
 from pocket48_summarizer.app import create_app
 from pocket48_summarizer.member_report import (
+    add_intimacy,
+    add_mood_percentiles,
     add_percentiles,
-    add_topic_percentiles,
     build_member_report,
     duration_seconds,
     live_aggregate,
@@ -123,7 +124,7 @@ def test_build_member_report_compares_with_the_same_days_last_year():
     assert [(row["name"], row["total"], row["last_year_total"]) for row in report["partners"]] == [
         ("禹佳蔚", 5, 0), ("陈琳", 3, 5)]
     moods = report["moods"]
-    assert moods["sessions"] == 6 and moods["emotions"][0] == {"name": "开心", "count": 4}
+    assert moods["sessions"] == 6 and moods["emotions"][0] == {"name": "开心", "count": 4, "share": 66.7}
     assert moods["monthly"][3] == {"month": "2026-04", "sessions": 5, "score": 65, "good_share": 80}
     assert moods["monthly"][4] == {"month": "2026-05", "sessions": 1, "score": None, "good_share": None}
     assert (moods["score"], last["moods"]["score"]) == (62, None)
@@ -145,14 +146,36 @@ def test_add_percentiles_against_everyone_and_the_team():
     assert reports[1]["percentiles"]["replies"]["all"] == 0
 
 
-def test_add_topic_percentiles_compares_members_with_mood_labels():
-    def report(stage_share):
-        return {"moods": {"topics": [{"name": "公演舞台", "share": stage_share}, {"name": "饮食", "share": 100 - stage_share}]}}
-    reports = [report(30.0), report(10.0), report(20.0), {"moods": None}]
-    add_topic_percentiles(reports)
+def test_add_mood_percentiles_compares_members_with_mood_labels():
+    def report(stage_share, tired_share):
+        return {"moods": {
+            "topics": [{"name": "公演舞台", "share": stage_share}, {"name": "饮食", "share": 100 - stage_share}],
+            "emotions": [{"name": "疲惫", "count": 1, "share": tired_share}],
+        }}
+    reports = [report(30.0, 5.0), report(10.0, 15.0), report(20.0, 10.0), {"moods": None}]
+    add_mood_percentiles(reports)
     assert [reports[index]["moods"]["topics"][0]["beats"] for index in range(3)] == [100, 0, 50]
+    assert [reports[index]["moods"]["emotions"][0]["beats"] for index in range(3)] == [0, 100, 50]
     assert reports[0]["moods"]["members_compared"] == 3
     assert reports[3]["moods"] is None
+
+
+def test_add_intimacy_ranks_by_the_partners_share_not_the_count():
+    def report(member_id, name, mutual):
+        return {"member_pocket_id": member_id, "member_name": name, "group_name": "SNH48", "team_name": "TEAM X",
+                "mutual": mutual}
+    # 陈琳 visits everyone, so 100 visits with 杨晔 are a small part of hers; 王睿琦 visits few people.
+    reports = [
+        report("407126", "杨晔", {"1001": 100, "1003": 20, "1004": 4}),
+        report("1001", "陈琳", {"407126": 100, "1003": 30, "1004": 870}),
+        report("1003", "王睿琦", {"407126": 20, "1001": 30}),
+        report("1004", "杨冰怡", {"407126": 4, "1001": 870}),
+    ]
+    add_intimacy(reports)
+    assert [(row["name"], row["count"], row["share"]) for row in reports[0]["intimacy"]] == [
+        ("王睿琦", 20, 40.0), ("陈琳", 100, 10.0)]
+    assert [row["name"] for row in reports[2]["intimacy"]] == ["杨晔", "陈琳"]
+    assert all("mutual" not in report for report in reports)
 
 
 def test_member_report_page_and_api(settings, repository):

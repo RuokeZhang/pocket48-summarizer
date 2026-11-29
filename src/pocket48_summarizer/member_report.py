@@ -71,6 +71,10 @@ ROOM_KINDS = {
 RADIO_LIVE_TYPE = 2
 BACKGROUND_TEXTS_PER_MEMBER = 400
 PARTNER_TOP_N = 10
+# Visits are counted on both sides, so a pair has the same count in each member's report.
+MUTUAL_METRICS = ("room_to", "room_from", "danmaku_to", "danmaku_from")
+INTIMACY_MIN_INTERACTIONS = 5
+INTIMACY_AVATAR_SIZE = 128
 MOOD_MIN_SESSIONS = 5
 
 
@@ -392,7 +396,8 @@ def mood_stats(moods: list[list], start: date, end: date) -> dict:
         "monthly": [{"month": month, "sessions": sessions, "score": score(sessions, valence_total),
                      "good_share": round(100 * good / sessions) if sessions >= MOOD_MIN_SESSIONS else None}
                     for month, (sessions, good, valence_total) in monthly.items()],
-        "emotions": _top(emotions),
+        "emotions": [{"name": name, "count": count, "share": round(100 * count / sum(emotions.values()), 1)}
+                     for name, count in sorted(emotions.items(), key=lambda item: (-item[1], item[0]))],
         # Each topic's share of all topic mentions, so the shares add up to 100 before rounding.
         "topics": [{"name": name, "share": round(100 * count / sum(topics.values()), 1)}
                    for name, count in sorted(topics.items(), key=lambda item: (-item[1], item[0]))],
@@ -471,6 +476,9 @@ def build_member_report(
         "phrases": phrases,
         "ha": {"count": sum(text.count("哈") for text in texts), "longest": max(ha_runs, default=0)},
         "partners": partners[:PARTNER_TOP_N],
+        "mutual": {other_id: count for other_id in partner_names
+                   if (count := sum(interaction_total(interactions[metric], other_id, current_start, current_end)
+                                    for metric in MUTUAL_METRICS))},
         "moods": current_moods,
         "last_year": {
             "year": REPORT_YEAR - 1,
@@ -515,19 +523,40 @@ def add_percentiles(reports: list[dict]) -> None:
         }
 
 
-def add_topic_percentiles(reports: list[dict]) -> None:
-    """"超过了X%的成员" for each topic's share, among the members whose rooms have mood labels."""
+def add_intimacy(reports: list[dict]) -> None:
+    """Rank each member's partners by the share of the partner's visits (to and from every
+    member) that involve her, so a member who visits everyone does not top every list."""
+    by_id = {report["member_pocket_id"]: report for report in reports}
+    totals = {member_id: sum(report["mutual"].values()) for member_id, report in by_id.items()}
+    for report in reports:
+        rows = [
+            {"member_pocket_id": other_id, "name": by_id[other_id]["member_name"],
+             "group_name": by_id[other_id]["group_name"], "team_name": by_id[other_id]["team_name"],
+             "count": count, "share": round(100 * count / totals[other_id], 1)}
+            for other_id, count in report["mutual"].items()
+            if other_id in by_id and other_id != report["member_pocket_id"] and count >= INTIMACY_MIN_INTERACTIONS
+        ]
+        report["intimacy"] = sorted(rows, key=lambda row: (-row["share"], -row["count"], row["name"]))[:PARTNER_TOP_N]
+    for report in reports:
+        del report["mutual"]
+
+
+def add_mood_percentiles(reports: list[dict]) -> None:
+    """"超过了X%的成员" for each topic's and each emotion's share, among the members whose
+    rooms have mood labels."""
     labeled = [report for report in reports if report.get("moods")]
 
-    def share(report: dict, topic_name: str) -> float:
-        return next((topic["share"] for topic in report["moods"]["topics"] if topic["name"] == topic_name), 0.0)
+    def share(report: dict, kind: str, name: str) -> float:
+        return next((item["share"] for item in report["moods"][kind] if item["name"] == name), 0.0)
 
     for report in labeled:
         others = [other for other in labeled if other is not report]
         report["moods"]["members_compared"] = len(labeled)
-        for topic in report["moods"]["topics"]:
-            topic["beats"] = (int(100 * sum(share(other, topic["name"]) < topic["share"] for other in others) / len(others))
-                              if others else None)
+        for kind in ("topics", "emotions"):
+            for item in report["moods"][kind]:
+                item["beats"] = (
+                    int(100 * sum(share(other, kind, item["name"]) < item["share"] for other in others) / len(others))
+                    if others else None)
 
 
 async def scan_member(
@@ -908,7 +937,19 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             }
             reports.append(result)
         add_percentiles(reports)
-        add_topic_percentiles(reports)
+        add_mood_percentiles(reports)
+        add_intimacy(reports)
+        partner_avatars: dict[str, str | None] = {}
+
+        async def partner_avatar(partner: ReportMember) -> str | None:
+            if partner.pocket_id not in partner_avatars:
+                try:
+                    partner_avatars[partner.pocket_id] = (
+                        shrink_avatar(await msg48.fetch_avatar(partner.avatar), INTIMACY_AVATAR_SIZE)
+                        if partner.avatar else None)
+                except (AppError, ValueError, OSError):
+                    partner_avatars[partner.pocket_id] = None
+            return partner_avatars[partner.pocket_id]
 
         for result in reports:
             member = by_id[result["member_pocket_id"]]
@@ -918,6 +959,8 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 result["member_avatar"] = shrink_avatar(await msg48.fetch_avatar(member.avatar)) if member.avatar else None
             except (AppError, ValueError, OSError):
                 result["member_avatar"] = None
+            for row in result["intimacy"]:
+                row["avatar"] = await partner_avatar(by_id[row.pop("member_pocket_id")])
             result["generated_at"] = _now()
             with main_database.connect() as connection:
                 connection.execute("DELETE FROM member_reports WHERE member_pocket_id = ?", (member.pocket_id,))
