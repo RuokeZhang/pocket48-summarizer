@@ -58,6 +58,9 @@ class ReplayListEntry(BaseModel):
     live_id: str = Field(alias="liveId", pattern=r"^[0-9]+$")
     started_at_ms: int = Field(alias="ctime", ge=0)
     user: ReplayListUser = Field(alias="userInfo")
+    title: str = ""
+    duration: str = ""
+    live_type: int = Field(default=1, alias="liveType")
 
 
 class ReplayListContent(BaseModel):
@@ -137,6 +140,28 @@ class Pocket48Client:
         raise ExternalServiceError(
             "pocket48_replay_pagination_failed", "直播历史分页未能完成", True
         )
+
+    async def live_rank(self, live_id: str) -> list[tuple[str, str, int]]:
+        """A live's public contribution board: (user id, nickname, 鸡腿) for
+        the top 20 senders. Election score gifts are not included."""
+        endpoint = (
+            self.settings.pocket_api_base_url.rstrip("/")
+            + "/live/api/v2/live/getLiveRank"
+        )
+        response = await self._request_with_retry(
+            "POST", endpoint, headers=POCKET_HEADERS, json={"type": 1, "liveId": live_id}
+        )
+        try:
+            payload = response.json()
+            rows = payload["content"]["data"] if payload.get("success") else None
+            if not isinstance(rows, list):
+                raise ValueError("no rank rows")
+            return [(str(row["user"]["userId"]), str(row["user"]["userName"]), int(row["money"]))
+                    for row in rows]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ExternalServiceError(
+                "pocket48_live_rank_invalid", "直播贡献榜返回格式异常", True
+            ) from exc
 
     async def resolve_replay(self, live_id: str) -> ReplayMetadata:
         content = await self._live_content(live_id)

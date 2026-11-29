@@ -1491,7 +1491,7 @@ async def job_page(request: Request, job_id: str) -> Response:
                 request.app.state.services.clipper is not None
                 and job.media_url is not None
             ),
-            "can_request_translation": context is not None,
+            "can_request_translation": context is not None and request.app.state.settings.subtitle_translation_enabled,
             "can_generate_ai_covers": bool(
                 context and context.user.is_admin
             ),
@@ -1647,6 +1647,8 @@ async def request_subtitle_translation(
     context = require_auth(request)
     request.app.state.auth.require_csrf(request, context)
     _, job = require_readable_job(request, job_id)
+    if not request.app.state.settings.subtitle_translation_enabled:
+        raise AppError("translation_disabled", "英文字幕已停用", False)
     if job.status != JobStatus.COMPLETED:
         raise AppError(
             "translation_not_ready",
@@ -2424,8 +2426,65 @@ async def annual_report_page(request: Request) -> Response:
             "members": members,
             "default_member_id": None,
             "hourly_limit": settings.annual_report_hourly_limit,
+            "report_tab": "fan",
         },
     )
+
+
+@router.get("/report/member", response_class=HTMLResponse)
+async def member_report_list_page(request: Request) -> Response:
+    context = optional_auth(request)
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="report.html",
+        context={
+            "current_user": context.user if context else None,
+            "csrf_token": context.csrf_token if context else "",
+            "report_tab": "member",
+            "member_reports": request.app.state.annual_reports.member_report_list(),
+        },
+    )
+
+
+@router.get("/report/election", response_class=HTMLResponse)
+async def election_analysis_page(request: Request) -> Response:
+    context = optional_auth(request)
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="report.html",
+        context={
+            "current_user": context.user if context else None,
+            "csrf_token": context.csrf_token if context else "",
+            "report_tab": "election",
+            "election": request.app.state.annual_reports.election_analysis(),
+        },
+    )
+
+
+@router.get("/report/member/{pocket_id}", response_class=HTMLResponse)
+async def member_report_page(request: Request, pocket_id: str) -> Response:
+    context = optional_auth(request)
+    report = request.app.state.annual_reports.member_report(pocket_id, "2026") if pocket_id.isdigit() else None
+    if report is None:
+        raise AppError("report_not_found", "这位成员的年报还没有生成", False)
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="report.html",
+        context={
+            "current_user": context.user if context else None,
+            "csrf_token": context.csrf_token if context else "",
+            "member_report": {"pocket_id": pocket_id, "name": report["member_name"]},
+            "report_tab": "member",
+        },
+    )
+
+
+@router.get("/api/member-reports/{pocket_id}")
+async def member_report_data(request: Request, pocket_id: str) -> dict:
+    result = request.app.state.annual_reports.member_report(pocket_id, "2026") if pocket_id.isdigit() else None
+    if result is None:
+        raise AppError("report_not_found", "这位成员的年报还没有生成", False)
+    return result
 
 
 @router.get("/admin/reports", response_class=HTMLResponse)

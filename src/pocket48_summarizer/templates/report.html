@@ -1,17 +1,165 @@
 {% extends "base.html" %}
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
-  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261127-2"></script>
+  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-2"></script>
 {% endblock %}
 {% block content %}
 <section class="report-page">
-{% if share_job_id %}
+{% if not share_job_id %}
+  <nav class="report-tabs" aria-label="年度报告">
+    <a href="/report/member"{% if report_tab == "member" %} class="is-active" aria-current="page"{% endif %}>成员版</a>
+    <a href="/report"{% if report_tab == "fan" %} class="is-active" aria-current="page"{% endif %}>粉丝版</a>
+    <a href="/report/election"{% if report_tab == "election" %} class="is-active" aria-current="page"{% endif %}>总选分析</a>
+  </nav>
+{% endif %}
+{% if member_report %}
+  <div class="report-intro">
+    <h1>{{ member_report.name }} · 2026 成员年报</h1>
+    <p>根据口袋48公开回放弹幕和 msg48.org 公开房间存档统计 2026 年，并和 2025 年同期对比。除“每个月的心情”由大模型判断外，都按固定规则计算。</p>
+  </div>
+  <div id="member-report" data-member-id="{{ member_report.pocket_id }}" data-member-name="{{ member_report.name }}">
+    <div id="report-status" class="report-status" role="status">正在读取报告……</div>
+    <div id="report-output" class="report-output" hidden>
+      <div class="report-actions">
+        <button id="report-download" class="primary-button" type="button">下载 PNG</button>
+      </div>
+      <canvas id="report-canvas" class="report-canvas"></canvas>
+    </div>
+  </div>
+{% elif share_job_id %}
   <div id="report-status" class="report-status" role="status" data-share="true">正在读取报告……</div>
   <div id="report-output" class="report-output report-share" hidden>
     <div id="report-poster-wrap" class="report-poster-wrap">
       <canvas id="report-canvas" class="report-canvas"></canvas>
     </div>
   </div>
+{% elif report_tab == "member" %}
+  <div class="report-intro">
+    <h1>成员年报</h1>
+    <p>每位成员一份 2026 年报：直播、房间、心情、粉丝、礼物、口头禅、在全团和队内的排名，以及和其他成员的互动，并和 2025 年同期对比。</p>
+  </div>
+  {% if member_reports %}
+    <div class="report-history">
+      <input id="member-report-search" type="search" autocomplete="off" maxlength="40" placeholder="搜索名字、拼音、昵称或队伍">
+      <select id="member-report-select">
+        {% for member in member_reports %}
+          <option value="{{ member.member_pocket_id }}" data-search="{{ (member.member_name ~ ' ' ~ member.group_name ~ ' ' ~ member.team_name) | lower }}">{{ member.member_name }} · {{ member.group_name }} {{ member.team_name }}</option>
+        {% endfor %}
+      </select>
+      <button id="member-report-open" class="secondary-button" type="button">查看成员年报</button>
+    </div>
+  {% else %}
+    <p class="report-notice">成员年报还没有生成。</p>
+  {% endif %}
+{% elif report_tab == "election" %}
+  {% macro reading(correlation, higher, lower) %}{% if correlation.p < 0.05 %}{{ higher if correlation.rho > 0 else lower }}{% else %}看不出明显关系{% endif %}{% endmacro %}
+  {% macro correlation_table(correlations, higher, lower) %}
+    <div class="report-table-wrap">
+      <table class="report-table">
+        <thead><tr><th>指标</th><th>相关系数</th><th>p 值</th><th>人数</th><th>结论</th></tr></thead>
+        <tbody>
+          {% for correlation in correlations.values() %}
+            <tr{% if correlation.p < 0.05 %} class="is-notable"{% endif %}>
+              <td>{{ correlation.label }}</td>
+              <td>{{ "%+.2f" | format(correlation.rho) }}</td>
+              <td>{% if correlation.p < 0.001 %}&lt;0.001{% else %}{{ "%.3f" | format(correlation.p) }}{% endif %}</td>
+              <td>{{ correlation.n }}</td>
+              <td>{{ reading(correlation, higher, lower) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endmacro %}
+  <div class="report-intro">
+    <h1>总选分析</h1>
+    <p>更积极的成员，总选排名更高吗？把每位成员的直播和房间数据，和最近两届年度总选的排名放在一起比较。</p>
+  </div>
+  {% if not election %}
+    <p class="report-notice">总选分析还没有生成。</p>
+  {% else %}
+    {% for item in election.elections | reverse %}
+      <div class="report-history">
+        <h2>{{ item.year }} 年总选：积极度和排名</h2>
+        <p class="report-hint">统计 {{ item.cycle_start }} 到 {{ item.vote_end }}（投票截止日）。已收录的参选成员有 {{ item.candidates }} 位，其中 {{ item.ranked }} 位进入前 {{ election.unranked - 1 }} 名。</p>
+        {{ correlation_table(item.correlations, "数值越高，排名越好", "数值越高，排名越差") }}
+      </div>
+    {% endfor %}
+    {% if election.change %}
+      <div class="report-history">
+        <h2>变得更积极，排名会上升吗？</h2>
+        <p class="report-hint">只看两届都参选的 {{ election.change.members }} 位成员：把每人 {{ election.change.to }} 年 1 月到投票截止的数据和 {{ election.change.from }} 年同期相比，再和名次的升降对照。</p>
+        {{ correlation_table(election.change.correlations, "增加越多，名次上升越多", "增加越多，名次下降越多") }}
+      </div>
+    {% endif %}
+    <div class="report-history">
+      <h2>投票期间，大家都在加码吗？</h2>
+      <p class="report-hint">“投票期 ÷ 投票前”是同一位成员投票期间的日均数值，除以当年 1 月到投票开始前的日均数值，取所有成员的中位数。“之后”指投票截止后的 10 周。</p>
+      <div class="report-table-wrap">
+        <table class="report-table">
+          <thead><tr><th>年份</th><th>指标</th><th>投票期 ÷ 投票前</th><th>上升人数</th><th>之后 ÷ 投票期</th><th>回落人数</th></tr></thead>
+          <tbody>
+            {% for item in election.elections | reverse %}
+              {% for metric in election.metrics if metric.key in item.ramp %}
+                {% set ramp = item.ramp[metric.key] %}
+                <tr>
+                  <td>{{ item.year }}</td>
+                  <td>{{ metric.label }}</td>
+                  <td>{{ "%.2f" | format(ramp.during_vs_before) }} 倍</td>
+                  <td>{{ ramp.up }} / {{ ramp.n }}</td>
+                  <td>{% if ramp.after_vs_during is not none %}{{ "%.2f" | format(ramp.after_vs_during) }} 倍{% else %}—{% endif %}</td>
+                  <td>{% if ramp.after_vs_during is not none %}{{ ramp.down }} / {{ ramp.n }}{% else %}—{% endif %}</td>
+                </tr>
+              {% endfor %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% set latest = election.elections | last %}
+    <div class="report-history">
+      <h2>成员一览</h2>
+      <p class="report-hint">后四列统计 {{ latest.cycle_start }} 到 {{ latest.vote_end }}。“—”表示没有参选或没有数据。</p>
+      <div class="report-table-wrap">
+        <table class="report-table">
+          <thead>
+            <tr>
+              <th>成员</th>
+              {% for item in election.elections %}<th>{{ item.year }} 名次</th>{% endfor %}
+              <th>每周直播小时</th><th>每天房间消息</th><th>每天回复粉丝</th><th>好心情占比</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for member in election.members %}
+              <tr>
+                <td>{{ member.name }}<small>{{ member.team }}</small></td>
+                {% for item in election.elections %}
+                  {% set rank = member.ranks[item.year | string] %}
+                  <td>{% if rank is none %}—{% elif rank >= election.unranked %}{{ election.unranked - 1 }} 名以外{% else %}{{ rank }}{% endif %}</td>
+                {% endfor %}
+                {% for key in ["live_hours_per_week", "messages_per_day", "replies_per_day"] %}
+                  <td>{% if member[key] is none %}—{% else %}{{ "%.1f" | format(member[key]) }}{% endif %}</td>
+                {% endfor %}
+                <td>{% if member.good_mood_share is none %}—{% else %}{{ (member.good_mood_share * 100) | round | int }}%{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="report-history">
+      <h2>怎么读这些数字</h2>
+      <ul>
+        <li>只包含已收录数据的 {{ election.members_scanned }} 位在团成员，不是全团，也不是随机挑选的，结论不能直接推广到所有成员。</li>
+        <li>每张相关性表按相关程度从强到弱排列。相关系数是斯皮尔曼等级相关，范围 −1 到 +1；p 值来自置换检验，小于 0.05 的行加粗。人数少、指标多，个别显著结果可能只是巧合。</li>
+        <li>没进前 {{ election.unranked - 1 }} 名的参选成员没有公开名次，并列算作第 {{ election.unranked }} 名。</li>
+        <li>相关不等于因果：人气高的成员有更多礼物要回，也可能更愿意开播，不能说明“多开播就能提高排名”。</li>
+        <li>礼物回复和翻牌次数主要取决于粉丝送了多少，不能直接当作成员的热情程度。</li>
+        <li>“好心情”和“聊到粉丝互动”由大模型根据房间消息判断，只反映公开说话的语气。</li>
+        <li>直播和房间数据来自口袋48公开回放和 msg48.org 公开房间存档，截至 {{ election.data_end }}；总选名次来自中文维基百科。</li>
+      </ul>
+    </div>
+  {% endif %}
 {% else %}
   <div class="report-intro">
     <h1 data-i18n="reportTitle">口袋48年度报告</h1>

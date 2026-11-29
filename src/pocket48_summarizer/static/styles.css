@@ -3298,6 +3298,15 @@ code { color: #d4c8ff; }
 .report-admin-stats div { padding: 12px 18px; border: 1px solid #2b303d; border-radius: 14px; background: rgba(255, 255, 255, .03); }
 .report-admin-stats strong { display: block; font-size: 24px; }
 .report-admin-stats span { color: #9299aa; font-size: 13px; }
+.report-tabs { display: flex; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 22px; padding: 6px; border: 1px solid #2b303d; border-radius: 999px; background: rgba(255, 255, 255, .03); }
+.report-tabs a { padding: 8px 18px; border-radius: 999px; color: #c5cad6; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.report-tabs a.is-active { background: #ff5f8f; color: #11141c; }
+.report-table-wrap { overflow-x: auto; }
+.report-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.report-table th, .report-table td { padding: 8px 10px; border-bottom: 1px solid #2b303d; text-align: left; white-space: nowrap; }
+.report-table th { color: #9299aa; font-weight: 600; }
+.report-table td small { display: block; color: #9299aa; }
+.report-table tr.is-notable td { font-weight: 700; color: #fff; }
 .report-admin-table { overflow-x: auto; }
 .report-admin-table table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .report-admin-table th, .report-admin-table td { padding: 8px 10px; border-bottom: 1px solid #2b303d; text-align: left; white-space: nowrap; }

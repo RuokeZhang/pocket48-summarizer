@@ -387,7 +387,7 @@
     return baseline + 56;
   };
 
-  const phraseSection = (p, y, report) => {
+  const phraseSection = (p, y, report, note = `“口头禅”＝ 你比其他看${report.member_name}的粉丝更常说的话，“多N倍”是领先大家的倍数。`) => {
     const items = (report.phrases && report.phrases.items) || [];
     if (items.length) {
       const maxLift = Math.max(1, ...items.map((item) => item.lift));
@@ -398,7 +398,7 @@
         shares: [item.lift / maxLift]
       }));
       y = shareBars(p, y + 16, rows, [""], 140, (row) => `${row.counts[0]}次 · 多${Math.round(row.raw[0])}倍`);
-      y = para(p, `“口头禅”＝ 你比其他看${report.member_name}的粉丝更常说的话，“多N倍”是领先大家的倍数。`, PAD, y, CW, 24, C.lightMuted);
+      y = para(p, note, PAD, y, CW, 24, C.lightMuted);
     }
     if (report.ha.count) {
       const haText = `一共打出${fmt(report.ha.count)}个“哈”，最长一次连打${report.ha.longest}个`;
@@ -622,6 +622,416 @@
     return y;
   };
 
+  // ---------- member report ----------
+  const lastYearOf = (report) => report.last_year || { totals: {}, room_kinds: {}, monthly: [], gifts: {} };
+  const yoy = (current, previous, year) => {
+    if (!previous) return current ? "" : "";
+    const change = Math.round((current - previous) / previous * 100);
+    if (change === 0) return `与${year}年同期持平`;
+    return `比${year}年同期${change > 0 ? "+" : "−"}${Math.abs(change)}%`;
+  };
+
+  const memberHeader = (p, y, report) => {
+    const top = y;
+    const height = 84 + AVATAR + 16 + 32 + 16 + 36 + 24 + 48 + 48 + 24;
+    background(p, top, height, C.navy);
+    text(p, "POCKET48 · 成员年报", PAD, y + 24, 24, C.lightMuted);
+    text(p, String(report.year), W - PAD, y + 24, 24, C.lightMuted, "right");
+    let cursor = avatarFrame(p, p.images && p.images.member, W / 2, y + 84, report.member_name) + 16;
+    text(p, `${report.group_name} ${report.team_name}`.trim(), W / 2, cursor, 24, C.lightMuted, "center");
+    cursor += 36 + 24;
+    text(p, `${fmt(report.totals.lives)}场直播 · ${fmt(report.totals.room)}条房间消息`, W / 2, cursor, 36, C.pink, "center");
+    text(p, `口袋48成员年报 · ${report.year} · 截至${chinaDate(report.data_end)}`, W / 2, cursor + 60, 24, C.lightMuted, "center");
+    return Math.ceil(top + height);
+  };
+
+  const TILE_H = 152;
+  const tileGrid = (p, y, tiles) => {
+    const rows = Math.ceil(tiles.length / 2);
+    const height = rows * TILE_H + (rows - 1) * 28 + 28 + 40;
+    background(p, y, height, C.navy);
+    const tileWidth = (W - 72 - 28) / 2;
+    tiles.forEach(([value, label, change], index) => {
+      const x = 36 + (index % 2) * (tileWidth + 28), ty = y + 28 + Math.floor(index / 2) * (TILE_H + 28);
+      frame(p, x, ty, tileWidth, TILE_H, C.navyPanel, C.navyLine);
+      let size = 60;
+      while (size > 36 && measure(p, value, size) > tileWidth - 40) size -= 12;
+      text(p, value, x + 20, ty + 12 + (60 - size) / 2, size, C.light);
+      text(p, wrap(p, label, tileWidth - 40, 24)[0], x + 20, ty + 80, 24, C.lightMuted);
+      if (change) text(p, change, x + 20, ty + 114, 24, C.pink);
+    });
+    return y + height;
+  };
+
+  const monthBars = (p, y, months, values, previousValues, label, color, unit, previousYear) => {
+    const max = Math.max(1, ...values, ...previousValues);
+    const columnWidth = CW / months.length;
+    const barWidth = Math.max(6, Math.min(16, Math.floor(columnWidth * 0.36)));
+    const plotHeight = 160, baseline = y + 88 + plotHeight;
+    text(p, label, PAD, y + 4, 24, C.inkMuted);
+    rect(p, PAD, y + 48, 16, 16, C.creamLine); text(p, `${previousYear}年`, PAD + 24, y + 42, 24, C.inkMuted);
+    rect(p, PAD + 120, y + 48, 16, 16, color); text(p, `${previousYear + 1}年`, PAD + 144, y + 42, 24, C.ink);
+    let peak = 0;
+    values.forEach((value, index) => { if (value > values[peak]) peak = index; });
+    months.forEach((month, index) => {
+      const x = Math.round(PAD + index * columnWidth + columnWidth / 2 - barWidth);
+      const bar = (value) => (value ? Math.max(4, Math.round(value / max * plotHeight / 4) * 4) : 0);
+      const previousHeight = bar(previousValues[index] || 0), h = bar(values[index]);
+      rect(p, x, baseline - previousHeight, barWidth, previousHeight, C.creamLine);
+      rect(p, x + barWidth, baseline - h, barWidth, h, color);
+      if (index === peak && values[index]) text(p, `${fmt(values[index])}${unit}`, x + barWidth, baseline - h - 30, 24, C.ink, "center");
+      const monthNumber = Number(month.slice(5));
+      if ([1, 4, 7, 10].includes(monthNumber)) text(p, `${monthNumber}月`, x + barWidth, baseline + 10, 24, C.inkMuted, "center");
+    });
+    rect(p, PAD, baseline + 2, CW, 2, C.ink);
+    return baseline + 56;
+  };
+
+  // Bars grow from the neutral score, so months above and below it are easy to tell apart.
+  const MOOD_NEUTRAL = 50;
+  const moodScoreChart = (p, y, months) => {
+    const rated = months.filter((m) => m.score !== null);
+    const max = Math.max(1, ...rated.map((m) => Math.abs(m.score - MOOD_NEUTRAL)));
+    const columnWidth = CW / months.length;
+    const barWidth = Math.max(8, Math.min(24, Math.floor(columnWidth * 0.5)));
+    const plotHeight = 120, baseline = y + 84 + plotHeight;
+    const belowBaseline = rated.some((m) => m.score < MOOD_NEUTRAL) ? plotHeight + 36 : 0;
+    text(p, `每月心情分（0到100，横线是${MOOD_NEUTRAL}分，不好不坏）`, PAD, y + 4, 24, C.inkMuted);
+    months.forEach((m, index) => {
+      const center = Math.round(PAD + index * columnWidth + columnWidth / 2);
+      text(p, `${Number(m.month.slice(5))}月`, center, baseline + belowBaseline + 10, 24, C.inkMuted, "center");
+      if (m.score === null) return;
+      const h = Math.max(4, Math.round(Math.abs(m.score - MOOD_NEUTRAL) / max * plotHeight / 4) * 4);
+      if (m.score >= MOOD_NEUTRAL) {
+        rect(p, center - barWidth / 2, baseline - h, barWidth, h, C.accent);
+        text(p, String(m.score), center, baseline - h - 30, 24, C.ink, "center");
+      } else {
+        rect(p, center - barWidth / 2, baseline + 2, barWidth, h, C.inkMuted);
+        text(p, String(m.score), center, baseline + h + 8, 24, C.ink, "center");
+      }
+    });
+    rect(p, PAD, baseline, CW, 2, C.ink);
+    return baseline + belowBaseline + 56;
+  };
+
+  // Names get their own full-width line so long nicknames are never cut off.
+  const rankBars = (p, y, title, rows, dark, numbered = true) => {
+    const ink = dark ? C.light : C.ink, muted = dark ? C.lightMuted : C.inkMuted;
+    const max = Math.max(1, ...rows.map((row) => row.value));
+    if (title) { text(p, title, PAD, y, 24, muted); y += 44; }
+    rows.forEach((row, index) => {
+      const nameLines = wrap(p, numbered ? `${index + 1}. ${row.label}` : row.label, CW, 24);
+      nameLines.forEach((line, li) => text(p, line, PAD, y + li * 32, 24, ink));
+      y += nameLines.length * 32;
+      rect(p, PAD, y + 6, Math.max(4, Math.round(row.value / max * 300 / 4) * 4), 16, dark ? C.pink : C.accent);
+      text(p, row.caption, PAD + 316, y, 24, muted);
+      y += 44;
+      if (row.note) {
+        const noteLines = wrap(p, row.note, CW, 24);
+        noteLines.forEach((line, li) => text(p, line, PAD, y + li * 32, 24, muted));
+        y += noteLines.length * 32 + 16;
+      }
+    });
+    return y + 8;
+  };
+
+  const percentileRows = (p, y, report) => {
+    const t = report.totals, pct = report.percentiles || {};
+    const team = `${report.team_name || report.group_name}`;
+    const rows = [
+      ["live_minutes", "直播时长", `${fmt(Math.round(t.live_minutes / 60))}小时`],
+      ["longest_live", "最长一场直播", report.longest_live ? `${report.longest_live.minutes}分钟` : "—"],
+      ["room", "房间消息", `${fmt(t.room)}条`],
+      ["replies", "回复粉丝", `${fmt(t.replies)}次`]
+    ];
+    rows.forEach(([key, label, value]) => {
+      const entry = pct[key];
+      if (!entry) return;
+      text(p, label, PAD, y, 36, C.light);
+      text(p, value, W - PAD, y, 36, C.pink, "right");
+      y += 56;
+      [[entry.all, "超过全部成员"], [entry.team_size > 1 ? entry.team : null, `超过${team}成员`]].forEach(([share, caption]) => {
+        if (share === null || share === undefined) return;
+        text(p, caption, PAD, y, 24, C.lightMuted);
+        rect(p, PAD + 260, y + 6, 240, 16, C.navyLine);
+        rect(p, PAD + 260, y + 6, Math.max(4, Math.round(share * 2.4 / 4) * 4), 16, C.pink);
+        text(p, `${share}%`, W - PAD, y, 24, C.light, "right");
+        y += 40;
+      });
+      y += 24;
+    });
+    return y;
+  };
+
+  // What the live was about, from this site's own transcript summary when it has one.
+  const topicLines = (p, live, width) => (live.topics && live.topics.length ? wrap(p, `在聊：${live.topics.join("、")}`, width, 24) : []);
+
+  const bigDateCard = (p, y, title, live, metric, note) => {
+    const x = PAD + 4;
+    const topics = topicLines(p, live, CW - 48);
+    const h = 164 + (note ? 32 : 0) + topics.length * 32 + (topics.length ? 8 : 0);
+    frame(p, x, y, CW - 8, h, C.creamPanel, C.ink);
+    text(p, title, x + 20, y + 16, 24, C.inkMuted);
+    text(p, chinaDate(live.started_at), x + 20, y + 52, 60, C.ink);
+    text(p, `${live.started_at.slice(11)} 开播`, x + 20, y + 124, 24, C.inkMuted);
+    text(p, metric, x + CW - 28, y + 60, 48, C.accent, "right");
+    let ty = y + 160;
+    if (note) { text(p, note, x + 20, ty, 24, C.inkMuted); ty += 32; }
+    topics.forEach((line) => { text(p, line, x + 20, ty, 24, C.ink); ty += 32; });
+    return y + h + 28;
+  };
+
+  const liveRows = (p, y, lives) => {
+    lives.forEach((live, index) => {
+      const topics = topicLines(p, live, CW - 48);
+      const x = PAD + 4, h = 96 + topics.length * 32 + (topics.length ? 8 : 0);
+      frame(p, x, y, CW - 8, h, C.creamPanel, C.ink);
+      topics.forEach((line, li) => text(p, line, x + 20, y + 96 + li * 32, 24, C.ink));
+      const rank = `No.${index + 1}`;
+      rect(p, x + 20, y + 30, measure(p, rank, 24) + 20, 36, C.accent);
+      text(p, rank, x + 30, y + 36, 24, "#FFFFFF");
+      const left = x + 20 + measure(p, rank, 24) + 40;
+      text(p, chinaDate(live.started_at), left, y + 12, 36, C.ink);
+      text(p, `${live.started_at.slice(11)} 开播 · ${live.minutes}分钟`, left, y + 58, 24, C.inkMuted);
+      text(p, `${fmt(live.lines)}句`, x + CW - 28, y + 24, 48, C.accent, "right");
+      y += h + 24;
+    });
+    return y;
+  };
+
+  const PARTNER_METRICS = [
+    ["room_from", "来房间留言"], ["room_to", "去TA房间"],
+    ["danmaku_from", "来直播发弹幕"], ["danmaku_to", "去TA直播"], ["mention", "提到TA"]
+  ];
+
+  const partnerSection = (p, y, report) => {
+    const previousYear = lastYearOf(report).year;
+    report.partners.forEach((partner, index) => {
+      const details = PARTNER_METRICS.filter(([key]) => partner[key]).map(([key, label]) => `${label}${partner[key]}`).join(" · ")
+        + ` · ${previousYear}年同期${partner.last_year_total}次`;
+      const detailLines = wrap(p, details, CW - 48, 24);
+      const h = 72 + detailLines.length * 32;
+      const x = PAD + 4, top = y + 20;
+      frame(p, x, top, CW - 8, h, C.navyPanel, index < 3 ? C.pink : C.navyLine);
+      text(p, `${index + 1}`, x + 20, top + 12, 36, index < 3 ? C.pink : C.lightMuted);
+      text(p, partner.name, x + 72, top + 12, 36, C.light);
+      text(p, `${partner.group_name} ${partner.team_name}`.trim(), x + 72 + measure(p, partner.name, 36) + 16, top + 22, 24, C.lightMuted);
+      text(p, `${fmt(partner.total)}次`, x + CW - 28, top + 12, 36, C.pink, "right");
+      detailLines.forEach((line, li) => text(p, line, x + 20, top + 64 + li * 32, 24, C.lightMuted));
+      y = top + h + 8;
+    });
+    return y + 16;
+  };
+
+  const ROOM_KIND_LABELS = [
+    ["text", "文字"], ["image", "图片/表情"], ["audio", "语音"], ["video", "视频"],
+    ["gift_reply", "礼物回复"], ["flipcard", "翻牌"], ["live_push", "开播提醒"]
+  ];
+
+  const memberFooter = (p, y, report) => {
+    const last = lastYearOf(report);
+    const n = report.notes || {};
+    const notes = [
+      `数据：口袋48公开回放弹幕、msg48.org 公开房间存档，时间按北京时间。统计${report.year}年1月1日到${chinaDate(report.data_end)}，“同期”指${last.year}年1月1日到${chinaDate(last.data_end)}。`,
+      `房间消息只算${report.member_name}在自己房间发的；房间留言粉丝按整月统计。`,
+      "成员之间的直播弹幕按各自用过的昵称在对应时间段内匹配，房间留言按账号匹配，可能有遗漏。连麦记录在公开接口里查不到，没有统计。"
+    ];
+    notes.push("直播鸡腿按每场公开贡献榜的前20名累计，略少于实际；房间礼物来自房间存档；翻牌等其他花费没有公开记录，不计入。");
+    if (report.moods) notes.push("“每个月的心情”由大模型根据房间消息判断，只反映公开说话的语气，可能有误。");
+    if (n.members_scanned < n.members_total) notes.push(`排名和互动目前只包含已收录的${n.members_scanned}/${n.members_total}位在团成员。`);
+    if (n.truncated_months && n.truncated_months.length) notes.push(`${n.truncated_months.join("、")}的房间消息超过1万条，只统计了前1万条。`);
+    const lines = wrap(p, notes.join(""), CW, 24);
+    const h = 260 + lines.length * 36 + 48;
+    background(p, y, h, C.navy);
+    text(p, `${report.member_name}，明年见`, W / 2, y + 40, 48, C.light, "center");
+    const cta = "▶ 生成你的口袋48年度报告";
+    const buttonWidth = Math.ceil(measure(p, cta, 36) + 64);
+    frame(p, Math.round((W - buttonWidth) / 2), y + 120, buttonWidth, 64, C.pink, C.light);
+    text(p, cta, W / 2, y + 134, 36, C.navy, "center");
+    text(p, "p48.ruokezhang.com/report", W / 2, y + 208, 24, C.pink, "center");
+    rect(p, PAD, y + 252, CW, 2, C.navyLine);
+    lines.forEach((line, index) => text(p, line, PAD, y + 268 + index * 36, 24, C.lightMuted));
+    return y + h;
+  };
+
+  const memberLayout = (p, report) => {
+    const t = report.totals;
+    const last = lastYearOf(report);
+    const lt = last.totals;
+    const ly = last.year;
+    const name = report.member_name;
+    let y = memberHeader(p, 0, report);
+    y = scene(p, y);
+    const tiles = [
+      [fmt(t.lives), `场直播${t.radio_lives ? `（电台${t.radio_lives}场）` : ""}`, yoy(t.lives, lt.lives, ly)],
+      [fmt(Math.round(t.live_minutes / 60)), "小时直播时长", yoy(t.live_minutes, lt.live_minutes, ly)],
+      [fmt(t.room), "条房间消息", yoy(t.room, lt.room, ly)],
+      [fmt(t.replies), "次回复粉丝", yoy(t.replies, lt.replies, ly)],
+      [fmt(t.fans), "位粉丝在直播发弹幕", yoy(t.fans, lt.fans, ly)]
+    ];
+    if (report.notes && report.notes.room_fans_scanned) tiles.push([fmt(t.room_fans), "位粉丝在房间留言", yoy(t.room_fans, lt.room_fans, ly)]);
+    y = tileGrid(p, y, tiles);
+    let dark = true;
+    let chapterNumber = 0;
+    // Each section renders twice (measure, then draw), so number it once here.
+    const section = (wantDark, render) => {
+      if (dark !== wantDark) { y = divider(p, y, dark ? C.navy : C.cream, wantDark ? C.navy : C.cream); dark = wantDark; }
+      const label = `CH.${++chapterNumber}`;
+      const start = y;
+      const end = render({ ...p, draw: false }, start, label) + 24;
+      background(p, start, end - start, wantDark ? C.navy : C.cream);
+      render(p, start, label);
+      y = end;
+    };
+    if (report.percentiles) {
+      section(true, (q, sy, label) => {
+        const yy = chapter(q, sy, true, label, "RANKING", `${name}在全团排第几？`, "",
+          `和全部在团成员、以及${report.team_name || report.group_name}的成员比较${report.year}年的数据。“超过X%”指数值比她低的成员占比。`);
+        return percentileRows(q, yy + 32, report);
+      });
+    }
+    const months = report.monthly.map((m) => m.month);
+    const previousMonthly = (month) => (last.monthly || []).find((m) => m.month.slice(5) === month.slice(5)) || {};
+    const busiest = report.monthly.reduce((best, m) => (m.room > best.room ? m : best), report.monthly[0]);
+    section(false, (q, sy, label) => {
+      let yy = chapter(q, sy, false, label, "CALENDAR", "每个月，她在忙什么？",
+        busiest && busiest.room ? `房间最热闹的是${Number(busiest.month.slice(5))}月：${fmt(busiest.room)}条` : "",
+        report.longest_streak.days ? `最长连续${report.longest_streak.days}天每天都有直播或房间消息（${chinaDate(report.longest_streak.start)}—${chinaDate(report.longest_streak.end)}）。` : "");
+      yy = monthBars(q, yy + 24, months, report.monthly.map((m) => m.room), months.map((m) => previousMonthly(m).room || 0), "每月房间消息（条）", C.room, "", ly);
+      return monthBars(q, yy, months, report.monthly.map((m) => Math.round(m.live_minutes / 60)),
+        months.map((m) => Math.round((previousMonthly(m).live_minutes || 0) / 60)), "每月直播时长（小时）", C.danmaku, "h", ly);
+    });
+    const moods = report.moods;
+    if (moods && moods.sessions) {
+      section(false, (q, sy, label) => {
+        const previousMoods = (last.moods || {}).monthly || [];
+        const previousGoodShare = (month) => (previousMoods.find((m) => m.month.slice(5) === month.slice(5)) || {}).good_share || 0;
+        const ratedMonths = moods.monthly.filter((m) => m.good_share !== null);
+        const bestMonth = ratedMonths.reduce((best, m) => (m.good_share > best.good_share ? m : best), ratedMonths[0]);
+        let yy = chapter(q, sy, false, label, "MOOD", "每个月的心情", bestMonth ? `心情最好的是${Number(bestMonth.month.slice(5))}月` : "",
+          `把${name}在房间里连着发的消息算作一段，${report.year}年一共${fmt(moods.sessions)}段，由大模型逐段判断情绪。“好心情”指正面段落的占比。`);
+        yy = monthBars(q, yy + 24, moods.monthly.map((m) => m.month), moods.monthly.map((m) => m.good_share || 0),
+          moods.monthly.map((m) => previousGoodShare(m.month)), "每月好心情占比（%）", C.accent, "%", ly);
+        yy = moodScoreChart(q, yy, moods.monthly);
+        return rankBars(q, yy, "最常见的状态", moods.emotions.map((emotion) => ({
+          label: emotion.name, value: emotion.count, caption: `${Math.round(emotion.count / moods.sessions * 100)}%`
+        })), false, false);
+      });
+      const topics = moods.topics.filter((topic) => topic.name !== "其他");
+      const compared = topics.every((topic) => topic.beats !== null && topic.beats !== undefined);
+      if (compared) topics.sort((a, b) => b.beats - a.beats || b.share - a.share);
+      section(false, (q, sy, label) => {
+        const yy = chapter(q, sy, false, label, "TOPICS", "她平时在聊什么？",
+          compared && topics.length ? `“${topics[0].name}”聊得比${topics[0].beats}%的成员多` : "",
+          "大模型给每段消息标出聊到的话题，“占”是这个话题在她全部话题里的比例，每个话题下面是大模型总结的内容。"
+            + (compared ? `按“超过多少成员”排序：在有话题数据的${moods.members_compared}位成员里，这个比例比她低的其他成员有多少。` : ""));
+        return rankBars(q, yy + 24, "", topics.map((topic) => ({
+          label: topic.name, value: compared ? topic.beats : topic.share, note: topic.summary,
+          caption: compared ? `超过${topic.beats}%的成员 · 占${topic.share.toFixed(1)}%` : `占${topic.share.toFixed(1)}%`
+        })), false, false);
+      });
+    }
+    if (report.longest_live || report.top_lives.length) {
+      section(false, (q, sy, label) => {
+        let yy = chapter(q, sy, false, label, "BEST LIVES", "直播之最", "",
+          `${t.read_lives}场回放里一共${fmt(t.danmaku)}句弹幕${lt.danmaku ? `，${yoy(t.danmaku, lt.danmaku, ly)}` : ""}。`);
+        yy += 28;
+        if (report.longest_live) {
+          const previous = last.longest_live;
+          yy = bigDateCard(q, yy, "最长的一场", report.longest_live, `${report.longest_live.minutes}分钟`,
+            previous ? `${ly}年同期最长${previous.minutes}分钟` : "");
+        }
+        if (report.top_lives.length) {
+          text(q, "弹幕最多的三场", PAD, yy, 24, C.inkMuted);
+          yy = liveRows(q, yy + 44, report.top_lives);
+        }
+        return yy;
+      });
+    }
+    if (t.lives) {
+      section(true, (q, sy, label) => {
+        let peakHour = 0;
+        report.start_hours.forEach((value, hour) => { if (value > report.start_hours[peakHour]) peakHour = hour; });
+        const yy = chapter(q, sy, true, label, "ON AIR", "几点开播？", `最常在${peakHour}点开播`, "按北京时间统计开播时刻。");
+        return hoursChart(q, yy + 24, { hours: report.start_hours });
+      });
+    }
+    if (report.top_fans.length || report.room_top_fans.length || report.replied.length) {
+      section(true, (q, sy, label) => {
+        let yy = chapter(q, sy, true, label, "FANS", "直播间和房间里的熟面孔", "", "");
+        if (report.top_fans.length) yy = rankBars(q, yy + 24, "直播弹幕最多的粉丝", report.top_fans.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}句` })), true);
+        if (report.room_top_fans.length) yy = rankBars(q, yy + 12, `在${name}房间留言最多的粉丝`, report.room_top_fans.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}条` })), true);
+        if (report.replied.length) yy = rankBars(q, yy + 12, `${name}在房间回复最多的人`, report.replied.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}次` })), true);
+        return yy;
+      });
+    }
+    section(false, (q, sy, label) => {
+      const kinds = ROOM_KIND_LABELS.filter(([key]) => report.room_kinds[key] || (last.room_kinds || {})[key]);
+      const yy = chapter(q, sy, false, label, "ROOM", "她的房间", `${fmt(t.room)}条消息`,
+        [yoy(t.room, lt.room, ly), t.voice_minutes ? `语音一共${fmt(t.voice_minutes)}分钟` : ""].filter(Boolean).join("；") + "。");
+      return rankBars(q, yy + 24, `消息类型（括号里是${ly}年同期）`, kinds.map(([key, label]) => ({
+        label, value: report.room_kinds[key], caption: `${fmt(report.room_kinds[key])}条（${fmt((last.room_kinds || {})[key] || 0)}）`
+      })), false, false);
+    });
+    section(true, (q, sy, label) => {
+      let peakHour = 0;
+      report.room_hours.forEach((value, hour) => { if (value > report.room_hours[peakHour]) peakHour = hour; });
+      const yy = chapter(q, sy, true, label, "TIME OF DAY", "她几点在房间说话？", `最常在${peakHour}点`, "按北京时间统计房间消息。");
+      return hoursChart(q, yy + 24, { hours: report.room_hours });
+    });
+    const phrases = report.phrases.items;
+    if (phrases.length || report.ha.count) {
+      section(true, (q, sy, label) => {
+        let yy = chapter(q, sy, true, label, "CATCHPHRASE", `${name}的口头禅`, "",
+          `${name}比其他成员更常在房间里说的话。后面是${report.year}年和${ly}年同期各说了几次。`);
+        if (phrases.length) {
+          const maxTotal = Math.max(1, ...phrases.map((item) => item.total));
+          yy = shareBars(q, yy + 24, phrases.map((item) => ({ label: item.phrase, shares: [item.total / maxTotal] })), [""], 140,
+            (row, index) => { const item = phrases.find((entry) => entry.phrase === row.label); return `${item.total}次 · 去年${item.last_year}`; });
+        }
+        if (report.ha.count) {
+          const haText = `一共打出${fmt(report.ha.count)}个“哈”，最长一次连打${report.ha.longest}个`;
+          frame(q, PAD + 4, yy + 24, CW - 8, 108, C.navyPanel, C.navyLine);
+          text(q, `${fmt(report.ha.count)}个“哈”`, PAD + 24, yy + 36, 48, C.pink);
+          text(q, haText, PAD + 24, yy + 96, 24, C.light);
+          yy += 156;
+        }
+        return yy;
+      });
+    }
+    const gifts = report.gifts;
+    if (gifts.chicken_total) {
+      section(false, (q, sy, label) => {
+        const previous = (last.gifts || {}).chicken_total;
+        let yy = chapter(q, sy, false, label, "GIFTS", `${name}收到的鸡腿`, `${fmt(gifts.chicken_total)}个鸡腿`,
+          `直播里${fmt(gifts.live_chicken)}个，房间里${fmt(gifts.room_chicken)}个。`
+            + (previous ? `${yoy(gifts.chicken_total, previous, ly)}（${ly}年同期${fmt(previous)}个）。` : ""));
+        if (gifts.chicken_fans.length) yy = rankBars(q, yy + 24, "送鸡腿最多的粉丝", gifts.chicken_fans.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}鸡腿` })), false);
+        return yy;
+      });
+    }
+    if (gifts.score_total) {
+      section(false, (q, sy, label) => {
+        const previous = (last.gifts || {}).score_total;
+        let yy = chapter(q, sy, false, label, "ELECTION", `${name}收到的总选积分`, `${fmt(gifts.score_total)}分`,
+          `直播里${fmt(gifts.live_score)}分，房间里${fmt(gifts.room_score)}分。总选积分礼物单独计算，不算进鸡腿。`
+            + `直播回放从${gifts.gifts_listed_since ? chinaDate(gifts.gifts_listed_since) : "2026年5月"}起才记录礼物，所以直播积分只算这之后的，积分不做同比。`);
+        if (gifts.score_gifts.length) yy = rankBars(q, yy + 24, "积分礼物", gifts.score_gifts.map((gift) => ({ label: gift.name, value: gift.score, caption: `×${fmt(gift.count)} · ${fmt(gift.score)}分` })), false, false);
+        if (gifts.score_fans.length) yy = rankBars(q, yy + 12, "送积分最多的粉丝", gifts.score_fans.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}分` })), false);
+        return yy;
+      });
+    }
+    if (report.partners.length) {
+      section(true, (q, sy, label) => {
+        const yy = chapter(q, sy, true, label, "PARTNERS", `和${name}互动最多的成员`, `第一名：${report.partners[0].name}`,
+          `把房间留言、直播弹幕和${name}在房间里提到TA的次数加在一起排名。“来”是TA找${name}，“去”是${name}找TA。`);
+        return partnerSection(q, yy, report);
+      });
+    }
+    if (dark === false) y = divider(p, y, C.cream, C.navy);
+    return memberFooter(p, y, report);
+  };
+
   const loadFont = async () => {
     if (document.fonts && [...document.fonts].some((face) => face.family === FONT && face.status === "loaded")) return;
     const face = new FontFace(FONT, `url(${document.querySelector("script[src*='report.js']").src.replace(/report\.js.*$/, "fusion-pixel-zh_hans.woff2")})`);
@@ -642,14 +1052,15 @@
     const images = { fan: await loadImage(report.fan_avatar), member: await loadImage(report.member_avatar) };
     const interactive = Boolean(options.interactive);
     const measureCanvas = document.createElement("canvas");
-    const height = Math.ceil(layout({ ctx: measureCanvas.getContext("2d"), draw: false, images, interactive }, report));
+    const draw = report.kind === "member" ? memberLayout : layout;
+    const height = Math.ceil(draw({ ctx: measureCanvas.getContext("2d"), draw: false, images, interactive }, report));
     canvas.width = W * SCALE;
     canvas.height = height * SCALE;
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
     ctx.scale(SCALE, SCALE);
     const hotspots = [];
-    layout({ ctx, draw: true, images, interactive, hotspots }, report);
+    draw({ ctx, draw: true, images, interactive, hotspots }, report);
     return { height, hotspots };
   };
 
@@ -681,7 +1092,9 @@
   const downloadPoster = async (report) => {
     const exportCanvas = document.createElement("canvas");
     await renderPoster(exportCanvas, report);
-    const fileName = `口袋48年度报告-${report.display_name || "我"}-${report.member_name}.png`;
+    const fileName = report.kind === "member"
+      ? `口袋48成员年报-${report.member_name}-${report.year}.png`
+      : `口袋48年度报告-${report.display_name || "我"}-${report.member_name}.png`;
     const agent = navigator.userAgent || "";
     if (MOBILE.test(agent) || IN_APP_BROWSER.test(agent)) {
       const blob = await new Promise((resolve) => exportCanvas.toBlob(resolve, "image/png"));
@@ -957,6 +1370,41 @@
   }
 
   showHistory();
+
+  const memberPage = document.querySelector("#member-report");
+  if (memberPage) {
+    const showMemberReport = async () => {
+      showStatus("正在读取报告……");
+      try {
+        const response = await fetch(`/api/member-reports/${memberPage.dataset.memberId}`, { headers: { Accept: "application/json" } });
+        const report = await response.json();
+        if (!response.ok) { showStatus(errorMessage(report, "这位成员的年报还没有生成"), true); return; }
+        currentReport = report;
+        output.hidden = false;
+        await renderPoster(canvas, report);
+        statusBox.hidden = true;
+      } catch {
+        showStatus("读取失败，请稍后再试", true);
+      }
+    };
+    showMemberReport();
+  }
+
+  const memberReportSearch = document.querySelector("#member-report-search");
+  const memberReportSelect = document.querySelector("#member-report-select");
+  if (memberReportSelect) {
+    const options = Array.from(memberReportSelect.options).map((option) => ({
+      value: option.value, label: option.textContent.trim(), search: option.dataset.search || ""
+    }));
+    memberReportSearch?.addEventListener("input", () => {
+      const terms = memberReportSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = options.filter((option) => terms.every((term) => option.search.includes(term)));
+      memberReportSelect.replaceChildren(...matches.map((option) => new Option(option.label, option.value)));
+    });
+    document.querySelector("#member-report-open")?.addEventListener("click", () => {
+      if (memberReportSelect.value) window.location.href = `/report/member/${memberReportSelect.value}`;
+    });
+  }
 
   const initialJob = new URLSearchParams(window.location.search).get("job");
   if (initialJob && /^[0-9a-f]{32}$/.test(initialJob)) {

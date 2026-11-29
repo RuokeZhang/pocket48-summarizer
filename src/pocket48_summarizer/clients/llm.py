@@ -65,16 +65,20 @@ class OpenAICompatibleClient:
             "Content-Type": "application/json",
             **self.extra_headers,
         }
+        limit_field = self.settings.llm_token_limit_field
         body = {
             "model": self.settings.llm_model,
             "stream": False,
-            "temperature": self.settings.llm_temperature,
-            "max_tokens": self.settings.llm_max_output_tokens,
+            limit_field: self.settings.llm_max_output_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
         }
+        # OpenAI reasoning models (the ones that need max_completion_tokens)
+        # reject any temperature other than the default.
+        if limit_field == "max_tokens":
+            body["temperature"] = self.settings.llm_temperature
         if self.settings.llm_response_format == "json_object":
             body["response_format"] = {"type": "json_object"}
         elif self.settings.llm_response_format == "json_schema":
@@ -113,7 +117,7 @@ class OpenAICompatibleClient:
                         retry_limit = (
                             self.settings.llm_truncation_retry_max_tokens
                         )
-                        current_limit = int(body["max_tokens"])
+                        current_limit = int(body[limit_field])
                         if (
                             exc.code != "llm_output_truncated"
                             or current_limit >= retry_limit
@@ -121,7 +125,7 @@ class OpenAICompatibleClient:
                             >= self.settings.external_retry_attempts
                         ):
                             raise
-                        body["max_tokens"] = retry_limit
+                        body[limit_field] = retry_limit
                         request_timeout = self._scaled_timeout(
                             request_timeout, current_limit, retry_limit
                         )

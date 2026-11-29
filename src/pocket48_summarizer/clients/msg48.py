@@ -107,7 +107,9 @@ class Msg48Client:
                 "msg48_nicknames_invalid", "历史昵称接口返回格式异常", True
             ) from exc
 
-    async def user_messages(self, uid: str) -> tuple[list[ArchiveMessage], bool]:
+    async def user_messages(
+        self, uid: str, start_date: str = "", end_date: str = ""
+    ) -> tuple[list[ArchiveMessage], bool]:
         base_url = self.settings.msg48_base_url.rstrip("/")
         types_payload = await self._json(
             "GET", f"{base_url}/api/message-types",
@@ -122,7 +124,7 @@ class Msg48Client:
             "query": "", "search_type": "ik_max_phrase", "room_id": "",
             "idol_type": "", "team_filter": "", "msg_types": message_types,
             "user_id": uid, "nickname": "", "nickname_search_type": "ik_max_phrase",
-            "start_date": "", "end_date": "", "limit": SEARCH_LIMIT,
+            "start_date": start_date, "end_date": end_date, "limit": SEARCH_LIMIT,
             "sort_order": "asc",
         }
         payload = await self._json(
@@ -134,25 +136,42 @@ class Msg48Client:
             raise ExternalServiceError(
                 "msg48_search_invalid", "房间留言存档返回格式异常", True
             )
-        messages = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            room_info = row.get("room_info")
-            if isinstance(room_info, str):
-                try:
-                    room_info = json.loads(room_info)
-                except ValueError:
-                    room_info = {}
-            try:
-                message = ArchiveMessage.model_validate(
-                    {**row, "room_info": room_info or {}}
-                )
-            except ValidationError:
-                continue
-            if message.user_id == uid:
-                messages.append(message)
+        messages = [message for message in parse_archive_rows(rows) if message.user_id == uid]
         return messages, len(rows) >= SEARCH_LIMIT
+
+    async def rooms(self) -> list[dict]:
+        """Every archived room: serverId, ownerName, groupName, team."""
+        payload = await self._json(
+            "GET", f"{self.settings.msg48_base_url.rstrip('/')}/api/rooms",
+            self.settings.max_member_index_bytes,
+        )
+        rooms = (payload or {}).get("rooms")
+        if not isinstance(rooms, list):
+            raise ExternalServiceError("msg48_rooms_invalid", "房间列表返回格式异常", True)
+        return [room for room in rooms if isinstance(room, dict) and room.get("serverId")]
+
+    async def room_messages(
+        self, server_id: int, start_date: str, end_date: str, limit: int
+    ) -> tuple[list[ArchiveMessage], int]:
+        """Text, reply and gift messages in one room. The archive caps both the
+        rows and total_count at 10,000, so callers split busy windows."""
+        query = {
+            "query": "", "search_type": "ik_max_phrase", "room_id": str(server_id),
+            "idol_type": "", "team_filter": "", "msg_types": ["TEXT", "REPLY", "GIFT_TEXT"],
+            "user_id": "", "nickname": "", "nickname_search_type": "ik_max_phrase",
+            "start_date": start_date, "end_date": end_date, "limit": limit,
+            "sort_order": "asc",
+        }
+        payload = await self._json(
+            "POST", f"{self.settings.msg48_base_url.rstrip('/')}/api/search",
+            self.settings.max_msg48_response_bytes, json_body=query,
+        )
+        rows = (payload or {}).get("results")
+        if not isinstance(rows, list):
+            raise ExternalServiceError(
+                "msg48_search_invalid", "房间留言存档返回格式异常", True
+            )
+        return parse_archive_rows(rows), int((payload or {}).get("total_count") or 0)
 
     async def member_index(self) -> list[MemberIndexEntry]:
         payload = await self._json(
@@ -250,6 +269,24 @@ class Msg48Client:
         raise ExternalServiceError(
             "archive_request_failed", "连接公开存档失败", True
         ) from last_error
+
+
+def parse_archive_rows(rows: list) -> list[ArchiveMessage]:
+    messages = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        room_info = row.get("room_info")
+        if isinstance(room_info, str):
+            try:
+                room_info = json.loads(room_info)
+            except ValueError:
+                room_info = {}
+        try:
+            messages.append(ArchiveMessage.model_validate({**row, "room_info": room_info or {}}))
+        except ValidationError:
+            continue
+    return messages
 
 
 def build_gift_price_table(payload: dict) -> dict:

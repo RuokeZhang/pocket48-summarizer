@@ -255,6 +255,7 @@ class Settings(BaseSettings):
     )
     llm_chunk_overlap_segments: int = Field(default=3, ge=0, le=20)
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
+    llm_token_limit_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     llm_response_format: Literal[
         "none", "json_object", "json_schema"
     ] = "json_object"
@@ -264,6 +265,7 @@ class Settings(BaseSettings):
         default=10_000, ge=2_000, le=50_000
     )
     translation_retry_attempts: int = Field(default=3, ge=1, le=8)
+    subtitle_translation_enabled: bool = False
 
     worker_poll_seconds: float = Field(default=2.0, ge=0.2, le=30)
     worker_lease_seconds: int = Field(default=120, ge=30, le=900)

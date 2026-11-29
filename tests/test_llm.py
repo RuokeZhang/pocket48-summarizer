@@ -78,6 +78,30 @@ async def test_sends_strict_json_schema_and_output_limit(settings):
 
 
 @pytest.mark.asyncio
+async def test_openai_reasoning_models_get_max_completion_tokens(settings):
+    captured = {}
+
+    def handler(request):
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": "{\"ok\": true}"}}]},
+        )
+
+    configured = settings.model_copy(
+        update={"llm_token_limit_field": "max_completion_tokens", "llm_max_output_tokens": 8_192}
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = OpenAICompatibleClient(configured, client=http_client)
+
+    await client.chat_json(system_prompt="Return JSON.", user_prompt="Hi.")
+
+    assert captured["max_completion_tokens"] == 8_192
+    assert "max_tokens" not in captured and "temperature" not in captured
+    await http_client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_reports_truncated_model_output(settings):
     http_client = httpx.AsyncClient(
         transport=httpx.MockTransport(

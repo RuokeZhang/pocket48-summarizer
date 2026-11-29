@@ -91,7 +91,7 @@ def build_services(
         repository,
         llm,
         max_input_chars=settings.translation_max_input_chars,
-    )
+    ) if settings.subtitle_translation_enabled else None
     room_voice_processor = RoomVoiceProcessingService(
         settings=settings,
         repository=repository,

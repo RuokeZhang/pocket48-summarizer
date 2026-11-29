@@ -380,6 +380,32 @@ class AnnualReportRepository:
     def get_member(self, pocket_id: str) -> ReportMember | None:
         return next((member for member in self.list_members() if member.pocket_id == pocket_id), None)
 
+    def member_report(self, pocket_id: str, scope: str) -> dict | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT result_json FROM member_reports WHERE member_pocket_id = ? AND scope = ?",
+                (pocket_id, scope),
+            ).fetchone()
+        return json.loads(row["result_json"]) if row else None
+
+    def election_analysis(self) -> dict | None:
+        with self.database.connect() as connection:
+            row = connection.execute("SELECT result_json FROM election_analysis").fetchone()
+        return json.loads(row["result_json"]) if row else None
+
+    def member_report_list(self) -> list[dict]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT member_pocket_id, member_name,
+                       json_extract(result_json, '$.group_name') AS group_name,
+                       json_extract(result_json, '$.team_name') AS team_name
+                FROM member_reports WHERE scope = '2026'
+                ORDER BY group_name, team_name, member_name
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_state(self, key: str) -> tuple[str, datetime] | None:
         with self.database.connect() as connection:
             row = connection.execute(

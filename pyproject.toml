@@ -40,6 +40,7 @@ where = ["src"]
 pocket48_summarizer = [
   "annual_report_members.json",
   "annual_report_gift_prices.json",
+  "election_results.json",
   "migrations/*.sql",
   "static/*",
   "templates/*.html",

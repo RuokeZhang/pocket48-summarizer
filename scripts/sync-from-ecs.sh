@@ -24,6 +24,8 @@ PRESERVE_TABLES=(
   ai_cover_generations
   ai_cover_assets
   video_clip_exports
+  member_reports
+  election_analysis
 )
 
 DRY_RUN=false

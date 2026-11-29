@@ -1,0 +1,965 @@
+"""Member annual reports, built offline from a local archive.
+
+`scan` downloads every in-group member's public data (historical nicknames,
+their own archived room messages, their replay list and each replay's
+danmaku) into a separate SQLite file, so `sync-from-ecs.sh` never wipes it.
+`generate` then builds every member's report in one pass and stores the
+results in the main database, where the site serves them.
+
+Run with:  python3 -m pocket48_summarizer.member_report scan [--member ID ...]
+           python3 -m pocket48_summarizer.member_report generate
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import gzip
+import json
+import re
+import zlib
+from collections import Counter, defaultdict
+from datetime import UTC, date, datetime
+
+from .annual_report import (
+    GIFT_PRICE_SNAPSHOT_PATH,
+    AnnualReportRepository,
+    ReportMember,
+    load_member_snapshot,
+    shrink_avatar,
+)
+from .annual_report_stats import (
+    CHINA,
+    DANMAKU_EVENT_RE,
+    LIVE_GIFT_RE,
+    AliasWindow,
+    RoomMessage,
+    build_alias_windows,
+    china_time,
+    china_today,
+    extract_catchphrases,
+    gift_name,
+    normalize_nickname,
+    parse_lrc_lines,
+    room_gift,
+    room_message_text,
+    scope_start_ms,
+)
+from .clients.msg48 import SEARCH_LIMIT, Msg48Client
+from .clients.oss_store import OSSStore
+from .clients.pocket48 import Pocket48Client
+from .config import Settings
+from .db import Database
+from .errors import AppError
+from .parsing.lrc import parse_lrc_timestamp
+
+ARCHIVE_DATABASE_NAME = "member-archive.sqlite3"
+ARCHIVE_START = date(2025, 1, 1)
+SCAN_DANMAKU_CONCURRENCY = 3
+# Bump when the statistics change meaning.
+MEMBER_REPORT_VERSION = 2
+REPORT_YEAR = 2026
+ROOM_KINDS = {
+    "TEXT": "text", "REPLY": "text",
+    "IMAGE": "image", "EXPRESSIMAGE": "image",
+    "AUDIO": "audio", "AUDIO_REPLY": "audio",
+    "VIDEO": "video",
+    "GIFTREPLY": "gift_reply", "AUDIO_GIFT_REPLY": "gift_reply",
+    "FLIPCARD": "flipcard", "FLIPCARD_AUDIO": "flipcard", "FLIPCARD_VIDEO": "flipcard",
+    "LIVEPUSH": "live_push",
+}
+RADIO_LIVE_TYPE = 2
+BACKGROUND_TEXTS_PER_MEMBER = 400
+PARTNER_TOP_N = 10
+MOOD_MIN_SESSIONS = 5
+
+
+def archive_database(settings: Settings) -> Database:
+    database = Database(settings.data_dir / ARCHIVE_DATABASE_NAME)
+    database.initialize()
+    return database
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def store_archive(database: Database, member_pocket_id: str, kind: str, payload) -> None:
+    blob = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 6)
+    with database.connect() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO member_archive (member_pocket_id, kind, payload_blob, fetched_at) "
+            "VALUES (?, ?, ?, ?)",
+            (member_pocket_id, kind, blob, _now()),
+        )
+
+
+def load_archive(database: Database, member_pocket_id: str, kind: str):
+    with database.connect() as connection:
+        row = connection.execute(
+            "SELECT payload_blob FROM member_archive WHERE member_pocket_id = ? AND kind = ?",
+            (member_pocket_id, kind),
+        ).fetchone()
+    return json.loads(zlib.decompress(row["payload_blob"])) if row else None
+
+
+def duration_seconds(value: str) -> int:
+    parts = value.split(":")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return 0
+    hours, minutes, seconds = (int(part) for part in parts)
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def month_windows(start: date, end: date) -> list[tuple[str, str]]:
+    windows = []
+    cursor = start
+    while cursor <= end:
+        following = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+        last_day = date.fromordinal(following.toordinal() - 1)
+        windows.append((cursor.isoformat(), last_day.isoformat()))
+        cursor = following
+    return windows
+
+
+def live_aggregate(lines: list) -> dict:
+    """Compact per-live numbers, so a member's lives never sit in memory whole."""
+    authors: Counter = Counter()
+    gift_senders: Counter = Counter()
+    spoken = 0
+    for _, author, text in lines:
+        stripped = text.strip()
+        gift = LIVE_GIFT_RE.match(stripped)
+        if gift:
+            gift_senders[(author, gift_name(gift.group(2)))] += int(gift.group(1))
+        if DANMAKU_EVENT_RE.match(stripped):
+            continue
+        spoken += 1
+        authors[author] += 1
+    return {"lines": spoken, "authors": authors, "gift_senders": gift_senders}
+
+
+def member_danmaku_visits(
+    lines: list, started_at_ms: int, alias_index: dict[str, list[tuple[str, AliasWindow]]], owner_id: str
+) -> Counter:
+    """How many lines each other member sent in this live, keyed by
+    (member id, China date), matched by the nicknames they used at the time."""
+    visits: Counter = Counter()
+    for offset_ms, author, text in lines:
+        candidates = alias_index.get(normalize_nickname(author))
+        if not candidates or DANMAKU_EVENT_RE.match(text.strip()):
+            continue
+        sent_ms = started_at_ms + offset_ms
+        for member_id, window in candidates:
+            if member_id != owner_id and window.start_ms <= sent_ms <= window.end_ms:
+                visits[(member_id, china_time(sent_ms).date().isoformat())] += 1
+                break
+    return visits
+
+
+def _months(start: date, end: date) -> list[str]:
+    return [window[0][:7] for window in month_windows(start, end)]
+
+
+def _longest_streak(days: set[str]) -> dict:
+    longest = {"days": 0, "start": None, "end": None}
+    run_start = previous = None
+    for day in sorted(date.fromisoformat(value) for value in days):
+        if previous is None or (day - previous).days != 1:
+            run_start = day
+        if (day - run_start).days + 1 > longest["days"]:
+            longest = {"days": (day - run_start).days + 1, "start": run_start.isoformat(), "end": day.isoformat()}
+        previous = day
+    return longest
+
+
+def _reply_name(message: RoomMessage) -> str:
+    try:
+        payload = json.loads(message.content)
+    except ValueError:
+        return ""
+    info = payload.get("replyInfo") or payload.get("giftReplyInfo") if isinstance(payload, dict) else None
+    name = info.get("replyName") if isinstance(info, dict) else ""
+    return name.strip() if isinstance(name, str) else ""
+
+
+def _voice_seconds(message: RoomMessage) -> float:
+    try:
+        return float(json.loads(message.content).get("dur") or 0) / 1000
+    except (ValueError, AttributeError, TypeError):
+        return 0.0
+
+
+def _top(counter: Counter, size: int = 5) -> list[dict]:
+    return [{"name": name, "count": round(count, 1)} for name, count in
+            sorted(counter.items(), key=lambda item: (-item[1], item[0]))[:size]]
+
+
+def same_day_last_year(day: date) -> date:
+    return day.replace(year=day.year - 1, day=28) if (day.month, day.day) == (2, 29) else day.replace(year=day.year - 1)
+
+
+def period_stats(
+    member: ReportMember,
+    start: date,
+    end: date,
+    lives: list[list],
+    live_aggregates: dict[str, dict],
+    messages: list[RoomMessage],
+    room_fans_by_month: dict[str, dict[str, list]],
+    room_gifts_by_month: dict[str, dict[str, list]],
+    live_ranks: dict[str, list[list]],
+    gift_table: dict,
+    live_topics: dict[str, list[str]] | None = None,
+) -> dict:
+    """Everything the poster shows, for one stretch of days (China time).
+    Live 鸡腿 come from each live's contribution board (top 20 senders, by
+    user id) and live election scores from the danmaku, which list gifts only
+    since May 2026. Room gifts come from the room archive."""
+    def in_period(timestamp_ms: int) -> bool:
+        return start <= china_time(timestamp_ms).date() <= end
+
+    monthly = {month: {"month": month, "lives": 0, "live_minutes": 0, "room": 0} for month in _months(start, end)}
+    active_days: set[str] = set()
+    start_hours = [0] * 24
+    period_lives = [live for live in lives if in_period(live[1])]
+    authors: Counter = Counter()
+    gift_senders: Counter = Counter()
+    chicken_by_fan: Counter = Counter()
+    fan_names: dict[str, str] = {}
+    gifts_listed_since = None
+    danmaku_total = 0
+    read_lives = []
+    for live_id, started_ms, title, duration_s, live_type in period_lives:
+        for user_id, user_name, money in live_ranks.get(live_id, []):
+            chicken_by_fan[user_id] += money
+            fan_names[user_id] = user_name
+        moment = china_time(started_ms)
+        monthly[moment.strftime("%Y-%m")]["lives"] += 1
+        monthly[moment.strftime("%Y-%m")]["live_minutes"] += round(duration_s / 60)
+        active_days.add(moment.date().isoformat())
+        start_hours[moment.hour] += 1
+        aggregate = live_aggregates.get(live_id)
+        if aggregate is None:
+            continue
+        authors.update(aggregate["authors"])
+        gift_senders.update(aggregate["gift_senders"])
+        if aggregate["gift_senders"] and (gifts_listed_since is None or started_ms < gifts_listed_since):
+            gifts_listed_since = started_ms
+        danmaku_total += aggregate["lines"]
+        read_lives.append((aggregate["lines"], live_id, started_ms, title, duration_s))
+
+    def live_card(live_id: str, started_ms: int, title: str, duration_s: int, lines: int | None = None) -> dict:
+        card = {"title": title or "未命名直播", "started_at": china_time(started_ms).strftime("%Y-%m-%d %H:%M"),
+                "minutes": round(duration_s / 60), "topics": (live_topics or {}).get(live_id, [])}
+        if lines is not None:
+            card["lines"] = lines
+        return card
+
+    longest = max(period_lives, key=lambda live: (live[3], -live[1]), default=None)
+    top_lives = [live_card(live_id, started_ms, title, duration_s, lines)
+                 for lines, live_id, started_ms, title, duration_s
+                 in sorted(read_lives, key=lambda item: (-item[0], item[2]))[:3]]
+
+    live_chicken = sum(chicken_by_fan.values())
+    prices = gift_table.get("prices") or {}
+    scores = gift_table.get("scores") or {}
+    score_counts: Counter = Counter()
+    score_by_fan: Counter = Counter()
+    for (author, name), count in gift_senders.items():
+        if name in scores:
+            score_counts[name] += count
+            score_by_fan[author] += scores[name] * count
+    live_score = sum(score_by_fan.values())
+
+    kinds: Counter = Counter()
+    room_hours = [0] * 24
+    voice_seconds = 0.0
+    replied: Counter = Counter()
+    texts = []
+    for message in messages:
+        if message.room_owner != member.name or not in_period(message.timestamp_ms):
+            continue
+        moment = china_time(message.timestamp_ms)
+        kind = ROOM_KINDS.get(message.msg_type, "other")
+        kinds[kind] += 1
+        monthly[moment.strftime("%Y-%m")]["room"] += 1
+        room_hours[moment.hour] += 1
+        active_days.add(moment.date().isoformat())
+        if kind == "audio":
+            voice_seconds += _voice_seconds(message)
+        if message.msg_type in {"REPLY", "GIFTREPLY", "AUDIO_GIFT_REPLY"}:
+            name = _reply_name(message)
+            if name:
+                replied[name] += 1
+        text = room_message_text(message)
+        if text:
+            texts.append(text)
+
+    # Room fans are stored per month, so the period is rounded to whole months.
+    room_fans: dict[str, list] = {}
+    for month in monthly:
+        for uid, (nickname, count) in sorted((room_fans_by_month or {}).get(month, {}).items()):
+            entry = room_fans.setdefault(uid, [nickname, 0])
+            entry[0] = nickname or entry[0]
+            entry[1] += count
+
+    room_chicken = room_score = 0
+    for month in monthly:
+        for uid, (nickname, gift_counts) in sorted((room_gifts_by_month or {}).get(month, {}).items()):
+            for name, count in gift_counts.items():
+                if name in scores:
+                    score_counts[name] += count
+                    score_by_fan[nickname] += scores[name] * count
+                    room_score += scores[name] * count
+                elif name in prices:
+                    chicken_by_fan[uid] += prices[name] * count
+                    fan_names.setdefault(uid, nickname)
+                    room_chicken += prices[name] * count
+    gifts = {
+        "chicken_total": live_chicken + room_chicken,
+        "live_chicken": live_chicken,
+        "room_chicken": room_chicken,
+        "chicken_fans": [{"name": fan_names[user_id], "count": count} for user_id, count in
+                         sorted(chicken_by_fan.items(), key=lambda item: (-item[1], item[0]))[:5]],
+        "score_total": round(live_score + room_score, 1),
+        "live_score": round(live_score, 1),
+        "room_score": round(room_score, 1),
+        "score_gifts": sorted(
+            ({"name": name, "count": count, "score": round(scores[name] * count, 1)}
+             for name, count in score_counts.items()),
+            key=lambda gift: (-gift["score"], gift["name"])),
+        "score_fans": _top(score_by_fan),
+        "gifts_listed_since": china_time(gifts_listed_since).date().isoformat() if gifts_listed_since else None,
+    }
+
+    return {
+        "totals": {
+            "lives": len(period_lives),
+            "radio_lives": sum(1 for live in period_lives if live[4] == RADIO_LIVE_TYPE),
+            "live_minutes": round(sum(live[3] for live in period_lives) / 60),
+            "read_lives": len(read_lives),
+            "danmaku": danmaku_total,
+            "fans": len(authors),
+            "room": sum(kinds.values()),
+            "replies": sum(replied.values()),
+            "voice_minutes": round(voice_seconds / 60),
+            "room_fans": len(room_fans),
+            "room_fan_messages": sum(entry[1] for entry in room_fans.values()),
+            "active_days": len(active_days),
+            "total_days": (end - start).days + 1,
+        },
+        "room_kinds": {kind: kinds[kind] for kind in [*dict.fromkeys(ROOM_KINDS.values()), "other"]},
+        "monthly": list(monthly.values()),
+        "start_hours": start_hours,
+        "room_hours": room_hours,
+        "longest_live": live_card(longest[0], longest[1], longest[2], longest[3]) if longest else None,
+        "top_lives": top_lives,
+        "top_fans": _top(authors),
+        "room_top_fans": [{"name": nickname, "count": count} for _, (nickname, count) in
+                          sorted(room_fans.items(), key=lambda item: (-item[1][1], item[0]))[:5]],
+        "replied": _top(replied),
+        "longest_streak": _longest_streak(active_days),
+        "gifts": gifts,
+        "texts": texts,
+    }
+
+
+def mood_stats(moods: list[list], start: date, end: date) -> dict:
+    """moods: [[session_start_ms, emotion, valence, topics]], one row per stretch of
+    room messages, labeled by a language model (scripts/label_room_emotions.py)."""
+    monthly = {month: [0, 0, 0] for month in _months(start, end)}
+    emotions: Counter = Counter()
+    topics: Counter = Counter()
+    for started_ms, emotion, valence, session_topics in moods:
+        moment = china_time(started_ms)
+        if not start <= moment.date() <= end:
+            continue
+        month_counts = monthly[moment.strftime("%Y-%m")]
+        month_counts[0] += 1
+        month_counts[1] += valence > 0
+        month_counts[2] += valence
+        emotions[emotion] += 1
+        topics.update(session_topics)
+
+    def score(sessions: int, valence_total: int) -> int | None:
+        """The average session rating (-2 to 2) on a 0-100 scale, where 50 is neutral."""
+        return round(50 + 25 * valence_total / sessions) if sessions >= MOOD_MIN_SESSIONS else None
+
+    return {
+        "sessions": sum(emotions.values()),
+        "score": score(sum(emotions.values()), sum(valence_total for _, _, valence_total in monthly.values())),
+        "monthly": [{"month": month, "sessions": sessions, "score": score(sessions, valence_total),
+                     "good_share": round(100 * good / sessions) if sessions >= MOOD_MIN_SESSIONS else None}
+                    for month, (sessions, good, valence_total) in monthly.items()],
+        "emotions": _top(emotions),
+        # Each topic's share of all topic mentions, so the shares add up to 100 before rounding.
+        "topics": [{"name": name, "share": round(100 * count / sum(topics.values()), 1)}
+                   for name, count in sorted(topics.items(), key=lambda item: (-item[1], item[0]))],
+    }
+
+
+def build_member_report(
+    *,
+    member: ReportMember,
+    data_end: date,
+    lives: list[list],
+    live_aggregates: dict[str, dict],
+    messages: list[RoomMessage],
+    room_fans_by_month: dict[str, dict[str, list]],
+    room_gifts_by_month: dict[str, dict[str, list]],
+    live_ranks: dict[str, list[list]],
+    interactions: dict[str, dict[str, Counter]],
+    partner_names: dict[str, ReportMember],
+    background_texts: list[str],
+    gift_table: dict,
+    live_topics: dict[str, list[str]] | None = None,
+    moods: list[list] | None = None,
+    topic_summaries: dict[str, str] | None = None,
+) -> dict:
+    """REPORT_YEAR so far, compared with the same days of the year before.
+    lives: [live_id, started_ms, title, duration_s, live_type] from the archive.
+    interactions: {metric: {other member id: Counter(China date -> count)}} where metric is
+    room_to / room_from / danmaku_to / danmaku_from / mention."""
+    current_start, current_end = date(REPORT_YEAR, 1, 1), min(date(REPORT_YEAR, 12, 31), data_end)
+    previous_start, previous_end = date(REPORT_YEAR - 1, 1, 1), same_day_last_year(current_end)
+    current = period_stats(member, current_start, current_end, lives, live_aggregates, messages,
+                           room_fans_by_month, room_gifts_by_month, live_ranks, gift_table, live_topics)
+    previous = period_stats(member, previous_start, previous_end, lives, live_aggregates, messages,
+                            room_fans_by_month, room_gifts_by_month, live_ranks, gift_table)
+
+    texts = current.pop("texts")
+    previous_texts = previous.pop("texts")
+    phrases = extract_catchphrases({REPORT_YEAR: texts}, background_texts, member.name)
+    for item in phrases["items"]:
+        item["last_year"] = sum(1 for text in previous_texts if item["phrase"] in text)
+    ha_runs = [len(run) for text in texts for run in re.findall(r"哈+", text)]
+
+    def interaction_total(by_member: dict[str, Counter], other_id: str, start: date, end: date) -> int:
+        return sum(count for day, count in by_member.get(other_id, Counter()).items()
+                   if start.isoformat() <= day <= end.isoformat())
+
+    partners = []
+    for other_id in set().union(*(by_member.keys() for by_member in interactions.values())):
+        other = partner_names.get(other_id)
+        if other is None or other_id == member.pocket_id:
+            continue
+        row = {"name": other.name, "group_name": other.group_name, "team_name": other.team_name}
+        for metric, by_member in interactions.items():
+            row[metric] = interaction_total(by_member, other_id, current_start, current_end)
+        row["total"] = sum(row[metric] for metric in interactions)
+        row["last_year_total"] = sum(interaction_total(by_member, other_id, previous_start, previous_end)
+                                     for by_member in interactions.values())
+        if row["total"]:
+            partners.append(row)
+    partners.sort(key=lambda row: (-row["total"], row["name"]))
+
+    current_moods = mood_stats(moods, current_start, current_end) if moods else None
+    if current_moods:
+        for topic in current_moods["topics"]:
+            topic["summary"] = (topic_summaries or {}).get(topic["name"], "")
+
+    return {
+        "version": MEMBER_REPORT_VERSION,
+        "kind": "member",
+        "member_name": member.name,
+        "group_name": member.group_name,
+        "team_name": member.team_name,
+        "year": REPORT_YEAR,
+        "data_end": current_end.isoformat(),
+        **current,
+        "phrases": phrases,
+        "ha": {"count": sum(text.count("哈") for text in texts), "longest": max(ha_runs, default=0)},
+        "partners": partners[:PARTNER_TOP_N],
+        "moods": current_moods,
+        "last_year": {
+            "year": REPORT_YEAR - 1,
+            "data_end": previous_end.isoformat(),
+            "totals": previous["totals"],
+            "room_kinds": previous["room_kinds"],
+            "monthly": previous["monthly"],
+            "longest_live": previous["longest_live"],
+            "moods": mood_stats(moods, previous_start, previous_end) if moods else None,
+            "top_lines": previous["top_lives"][0]["lines"] if previous["top_lives"] else 0,
+            "gifts": {key: previous["gifts"][key] for key in
+                      ("chicken_total", "live_chicken", "room_chicken", "room_score")},
+        },
+    }
+
+
+PERCENTILE_METRICS = {
+    "live_minutes": lambda report: report["totals"]["live_minutes"],
+    "longest_live": lambda report: (report["longest_live"] or {}).get("minutes", 0),
+    "room": lambda report: report["totals"]["room"],
+    "replies": lambda report: report["totals"]["replies"],
+}
+
+
+def add_percentiles(reports: list[dict]) -> None:
+    """"超过了X%的成员": the share of the other members (all of them, then the
+    same team) whose value is strictly lower."""
+    def beaten(value: float, others: list[float]) -> int | None:
+        return int(100 * sum(other < value for other in others) / len(others)) if others else None
+
+    for report in reports:
+        team = [other for other in reports if other is not report
+                and (other["group_name"], other["team_name"]) == (report["group_name"], report["team_name"])]
+        everyone = [other for other in reports if other is not report]
+        report["percentiles"] = {
+            metric: {
+                "all": beaten(value(report), [value(other) for other in everyone]),
+                "team": beaten(value(report), [value(other) for other in team]),
+                "team_size": len(team) + 1,
+            }
+            for metric, value in PERCENTILE_METRICS.items()
+        }
+
+
+def add_topic_percentiles(reports: list[dict]) -> None:
+    """"超过了X%的成员" for each topic's share, among the members whose rooms have mood labels."""
+    labeled = [report for report in reports if report.get("moods")]
+
+    def share(report: dict, topic_name: str) -> float:
+        return next((topic["share"] for topic in report["moods"]["topics"] if topic["name"] == topic_name), 0.0)
+
+    for report in labeled:
+        others = [other for other in labeled if other is not report]
+        report["moods"]["members_compared"] = len(labeled)
+        for topic in report["moods"]["topics"]:
+            topic["beats"] = (int(100 * sum(share(other, topic["name"]) < topic["share"] for other in others) / len(others))
+                              if others else None)
+
+
+async def scan_member(
+    database: Database,
+    repository: AnnualReportRepository,
+    pocket48: Pocket48Client,
+    msg48: Msg48Client,
+    member: ReportMember,
+    refresh: bool,
+) -> None:
+    member_id = member.pocket_id
+    if refresh or load_archive(database, member_id, "nicknames") is None:
+        nicknames = await msg48.user_nicknames(member_id)
+        store_archive(database, member_id, "nicknames",
+                      [[item.nickname, item.first_used_ms] for item in nicknames])
+
+    if refresh or load_archive(database, member_id, "messages") is None:
+        rows = []
+        truncated_months = []
+        today = datetime.now(CHINA).date()
+        for start_date, end_date in month_windows(ARCHIVE_START, today):
+            messages, truncated = await msg48.user_messages(member_id, start_date, end_date)
+            if truncated:
+                truncated_months.append(start_date[:7])
+            rows.extend(
+                [message.timestamp_ms, message.room_info.owner_name, message.nickname,
+                 message.msg_type, message.content]
+                for message in messages
+            )
+            await asyncio.sleep(0.1)
+        rows.sort(key=lambda row: row[0])
+        store_archive(database, member_id, "messages",
+                      {"rows": rows, "truncated_months": truncated_months})
+
+    lives = load_archive(database, member_id, "lives")
+    if refresh or lives is None:
+        entries = await pocket48.list_member_replays(
+            int(member_id), scope_start_ms("2025-2026")
+        )
+        lives = [[entry.live_id, entry.started_at_ms, entry.title,
+                  duration_seconds(entry.duration), entry.live_type] for entry in entries]
+        store_archive(database, member_id, "lives", lives)
+
+    with database.connect() as connection:
+        cached = {
+            row["live_id"] for row in connection.execute(
+                "SELECT live_id FROM annual_report_live_cache WHERE member_pocket_id = ?",
+                (member_id,),
+            )
+        }
+    missing = [(live_id, started_at_ms) for live_id, started_at_ms, *_ in lives if live_id not in cached]
+    semaphore = asyncio.Semaphore(SCAN_DANMAKU_CONCURRENCY)
+    failed_lives: list[tuple[str, int]] = []
+
+    async def fetch(live_id: str, started_at_ms: int) -> None:
+        async with semaphore:
+            try:
+                metadata = await pocket48.resolve_replay_danmaku(live_id)
+                lines = None
+                if metadata.danmaku_url:
+                    text = await pocket48.fetch_danmaku(metadata.danmaku_url)
+                    lines = parse_lrc_lines(text, parse_lrc_timestamp)
+                await asyncio.to_thread(
+                    repository.store_replay, member_id, live_id, started_at_ms, metadata.title, lines
+                )
+            except AppError as exc:
+                if exc.code != "replay_not_ready":
+                    failed_lives.append((live_id, started_at_ms))
+            await asyncio.sleep(0.2)
+
+    await asyncio.gather(*(fetch(live_id, started_at_ms) for live_id, started_at_ms in missing))
+    first_failures = len(failed_lives)
+    if failed_lives:
+        # Failures are almost always brief throttling, so one calmer retry
+        # saves a whole extra scan pass.
+        await asyncio.sleep(30)
+        retry, failed_lives[:] = list(failed_lives), []
+        await asyncio.gather(*(fetch(live_id, started_at_ms) for live_id, started_at_ms in retry))
+    print(f"  {member.name}: {len(lives)} lives, {len(missing) - len(failed_lives)} newly read, "
+          f"{len(failed_lives)} failed ({first_failures} before retry)", flush=True)
+
+
+async def fetch_room_window(
+    msg48: Msg48Client, server_id: int, start: date, end: date,
+    rows: list, truncated_days: list[str],
+) -> None:
+    """The archive returns at most 10,000 rows per query, so a busy window is
+    halved until each piece fits. A one-row probe reads the (capped) total
+    first, so nothing is downloaded only to be thrown away."""
+    _, total = await msg48.room_messages(server_id, start.isoformat(), end.isoformat(), 1)
+    await asyncio.sleep(0.5)
+    if total == 0:
+        return
+    if total >= SEARCH_LIMIT and start < end:
+        middle = date.fromordinal((start.toordinal() + end.toordinal()) // 2)
+        await fetch_room_window(msg48, server_id, start, middle, rows, truncated_days)
+        await fetch_room_window(msg48, server_id, date.fromordinal(middle.toordinal() + 1), end, rows, truncated_days)
+        return
+    messages, _ = await msg48.room_messages(server_id, start.isoformat(), end.isoformat(), SEARCH_LIMIT)
+    if len(messages) >= SEARCH_LIMIT:
+        truncated_days.append(start.isoformat())
+    rows.extend(messages)
+    await asyncio.sleep(1)
+
+
+async def scan_member_room(
+    settings: Settings, database: Database, msg48: Msg48Client, oss: OSSStore,
+    member: ReportMember, server_id: int, member_ids: set[str],
+) -> None:
+    """Every fan text in the member's room. Raw rows go to private OSS one
+    month at a time (the local disk is small); only per-fan counts stay here."""
+    fans: dict[str, dict[str, list]] = {}
+    gifts: dict[str, dict[str, list]] = {}
+    truncated_days: list[str] = []
+    prefix = settings.aliyun_oss_prefix.strip("/")
+    for start_date, end_date in month_windows(ARCHIVE_START, datetime.now(CHINA).date()):
+        messages: list = []
+        await fetch_room_window(msg48, server_id, date.fromisoformat(start_date),
+                                date.fromisoformat(end_date), messages, truncated_days)
+        if not messages:
+            continue
+        path = settings.data_dir / "tmp" / f"room-{member.pocket_id}-{start_date[:7]}.json.gz"
+        path.write_bytes(gzip.compress(json.dumps(
+            [[message.timestamp_ms, message.user_id, message.nickname, message.msg_type, message.content]
+             for message in messages], ensure_ascii=False).encode()))
+        try:
+            await oss.upload(path, f"{prefix}/member-archive/rooms/{member.pocket_id}/{start_date[:7]}.json.gz")
+        finally:
+            path.unlink(missing_ok=True)
+        for message in messages:
+            if message.user_id in member_ids:
+                continue
+            month = china_time(message.timestamp_ms).strftime("%Y-%m")
+            if message.msg_type == "GIFT_TEXT":
+                gift = room_gift(RoomMessage(message.timestamp_ms, "", message.nickname, message.msg_type,
+                                             message.content))
+                if gift:
+                    entry = gifts.setdefault(month, {}).setdefault(message.user_id, [message.nickname, {}])
+                    entry[0] = message.nickname or entry[0]
+                    entry[1][gift[0]] = entry[1].get(gift[0], 0) + gift[1]
+                continue
+            entry = fans.setdefault(month, {}).setdefault(message.user_id, [message.nickname, 0])
+            entry[0] = message.nickname or entry[0]
+            entry[1] += 1
+    store_archive(database, member.pocket_id, "room_fans",
+                  {"fans_by_month": fans, "gifts_by_month": gifts, "truncated_days": truncated_days})
+    total = sum(entry[1] for month in fans.values() for entry in month.values())
+    print(f"  {member.name}: {total} fan messages, {len(truncated_days)} truncated days", flush=True)
+
+
+async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool) -> None:
+    database = archive_database(settings)
+    repository = AnnualReportRepository(database, settings)
+    msg48 = Msg48Client(settings)
+    oss = OSSStore(settings)
+    try:
+        members = repository.list_members()
+        all_member_ids = {member.pocket_id for member in members}
+        rooms = await msg48.rooms()
+        targets = [member for member in members if member.in_group]
+        if member_ids:
+            targets = [member for member in targets if member.pocket_id in member_ids]
+        consecutive_failures = 0
+        for index, member in enumerate(targets, start=1):
+            if not refresh and load_archive(database, member.pocket_id, "room_fans") is not None:
+                continue
+            candidates = [room for room in rooms if room.get("ownerName") == member.name]
+            room = next((room for room in candidates if room.get("groupName") == member.group_name),
+                        candidates[0] if candidates else None)
+            print(f"[{index}/{len(targets)}] {member.group_name} {member.name}", flush=True)
+            if room is None:
+                print("  no archived room", flush=True)
+                continue
+            try:
+                await scan_member_room(settings, database, msg48, oss, member, int(room["serverId"]), all_member_ids)
+                consecutive_failures = 0
+            except AppError as exc:
+                consecutive_failures += 1
+                print(f"  {member.name} failed: {exc.code}, will retry on the next run", flush=True)
+                # Back off so a struggling archive is not hit again right away.
+                await asyncio.sleep(min(900, 60 * consecutive_failures))
+    finally:
+        await msg48.close()
+
+
+async def scan_ranks(settings: Settings, member_ids: list[str]) -> None:
+    """Each live's contribution board, the only public record of 鸡腿 before
+    the replay danmaku started listing gifts in May 2026."""
+    database = archive_database(settings)
+    repository = AnnualReportRepository(database, settings)
+    pocket48 = Pocket48Client(settings)
+    semaphore = asyncio.Semaphore(2)
+    try:
+        targets = [member for member in repository.list_members() if member.in_group]
+        if member_ids:
+            targets = [member for member in targets if member.pocket_id in member_ids]
+        for index, member in enumerate(targets, start=1):
+            lives = load_archive(database, member.pocket_id, "lives")
+            if lives is None:
+                continue
+            ranks = load_archive(database, member.pocket_id, "live_ranks") or {}
+            missing = [live[0] for live in lives if live[0] not in ranks]
+            failed = 0
+
+            async def fetch(live_id: str) -> None:
+                nonlocal failed
+                async with semaphore:
+                    try:
+                        ranks[live_id] = [list(row) for row in await pocket48.live_rank(live_id)]
+                    except AppError:
+                        failed += 1
+                    await asyncio.sleep(0.2)
+
+            await asyncio.gather(*(fetch(live_id) for live_id in missing))
+            store_archive(database, member.pocket_id, "live_ranks", ranks)
+            print(f"[{index}/{len(targets)}] {member.name}: {len(missing) - failed} boards read, {failed} failed",
+                  flush=True)
+    finally:
+        await pocket48.close()
+
+
+async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse: bool) -> None:
+    database = archive_database(settings)
+    repository = AnnualReportRepository(database, settings)
+    pocket48 = Pocket48Client(settings)
+    msg48 = Msg48Client(settings)
+    try:
+        try:
+            members = [ReportMember.from_index(entry) for entry in await msg48.member_index()]
+        except AppError:
+            members = load_member_snapshot()
+        repository.replace_member_index(members)
+        targets = [member for member in members if member.in_group]
+        if member_ids:
+            targets = [member for member in targets if member.pocket_id in member_ids]
+        if reverse:
+            targets.reverse()
+        for index, member in enumerate(targets, start=1):
+            print(f"[{index}/{len(targets)}] {member.group_name} {member.name}", flush=True)
+            try:
+                await scan_member(database, repository, pocket48, msg48, member, refresh)
+            except AppError as exc:
+                print(f"  {member.name} failed: {exc.code}, will retry on the next run", flush=True)
+    finally:
+        await pocket48.close()
+        await msg48.close()
+
+
+def _room_messages(rows: list[list]) -> list[RoomMessage]:
+    return [RoomMessage(timestamp_ms, owner, nickname, msg_type, content)
+            for timestamp_ms, owner, nickname, msg_type, content in rows]
+
+
+async def _gift_table(msg48: Msg48Client) -> dict:
+    try:
+        return await msg48.gift_price_table()
+    except AppError:
+        snapshot = json.loads(GIFT_PRICE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        return {"prices": snapshot["prices"], "scores": snapshot["scores"]}
+
+
+def summarized_live_topics(database: Database) -> dict[str, list[str]]:
+    """Topic names from replays this site already transcribed and summarized."""
+    with database.connect() as connection:
+        rows = connection.execute(
+            "SELECT live_id, summary_json FROM jobs WHERE status = 'completed' AND summary_json IS NOT NULL"
+        ).fetchall()
+    topics = {}
+    for row in rows:
+        try:
+            names = [topic["name"] for topic in json.loads(row["summary_json"]).get("topics") or []]
+        except (ValueError, KeyError, TypeError):
+            continue
+        topics[row["live_id"]] = [name for name in names if isinstance(name, str)][:3]
+    return topics
+
+
+async def generate(settings: Settings, member_ids: list[str]) -> None:
+    archive = archive_database(settings)
+    repository = AnnualReportRepository(archive, settings)
+    members = [member for member in repository.list_members() if member.in_group]
+    scanned = [member for member in members if load_archive(archive, member.pocket_id, "lives") is not None]
+    by_id = {member.pocket_id: member for member in scanned}
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for member in scanned:
+        by_name[member.name].append(member.pocket_id)
+    # Two members sharing a name would make room owners ambiguous, so skip them.
+    owner_ids = {name: ids[0] for name, ids in by_name.items() if len(ids) == 1}
+    name_pattern = re.compile("|".join(sorted((re.escape(name) for name in owner_ids if len(name) >= 2),
+                                              key=len, reverse=True)))
+    print(f"{len(scanned)}/{len(members)} in-group members scanned", flush=True)
+
+    # Pass 1: room messages give nickname windows, room visits, mentions and
+    # the other members' texts that catchphrases are compared against.
+    interactions: dict[str, dict[str, dict[str, Counter]]] = defaultdict(
+        lambda: {metric: defaultdict(Counter) for metric in
+                 ("room_to", "room_from", "danmaku_to", "danmaku_from", "mention")})
+    alias_index: dict[str, list[tuple[str, AliasWindow]]] = defaultdict(list)
+    background: list[tuple[str, str]] = []
+    for member in scanned:
+        nicknames = load_archive(archive, member.pocket_id, "nicknames") or []
+        messages = _room_messages((load_archive(archive, member.pocket_id, "messages") or {"rows": []})["rows"])
+        for window in build_alias_windows([tuple(item) for item in nicknames], messages, []):
+            alias_index[window.key].append((member.pocket_id, window))
+        own_texts = []
+        for message in messages:
+            day = china_time(message.timestamp_ms).date().isoformat()
+            host_id = owner_ids.get(message.room_owner)
+            if host_id and host_id != member.pocket_id:
+                interactions[member.pocket_id]["room_to"][host_id][day] += 1
+                interactions[host_id]["room_from"][member.pocket_id][day] += 1
+            text = room_message_text(message)
+            if not text:
+                continue
+            if host_id == member.pocket_id:
+                own_texts.append(text)
+            for mentioned in set(name_pattern.findall(text)):
+                if owner_ids[mentioned] != member.pocket_id:
+                    interactions[member.pocket_id]["mention"][owner_ids[mentioned]][day] += 1
+        stride = max(1, len(own_texts) // BACKGROUND_TEXTS_PER_MEMBER)
+        background.extend((member.pocket_id, text) for text in own_texts[::stride])
+
+    # Pass 2: every live's danmaku, one live at a time.
+    aggregates: dict[str, dict[str, dict]] = {}
+    for index, member in enumerate(scanned, start=1):
+        member_aggregates = {}
+        with archive.connect() as connection:
+            cursor = connection.execute(
+                "SELECT live_id, started_at_ms, lines_blob FROM annual_report_live_cache "
+                "WHERE member_pocket_id = ? AND status = 'read'",
+                (member.pocket_id,),
+            )
+            for row in cursor:
+                lines = json.loads(zlib.decompress(row["lines_blob"]))
+                member_aggregates[row["live_id"]] = live_aggregate(lines)
+                for (visitor_id, day), count in member_danmaku_visits(
+                    lines, row["started_at_ms"], alias_index, member.pocket_id
+                ).items():
+                    interactions[visitor_id]["danmaku_to"][member.pocket_id][day] += count
+                    interactions[member.pocket_id]["danmaku_from"][visitor_id][day] += count
+        aggregates[member.pocket_id] = member_aggregates
+        if index % 20 == 0:
+            print(f"  danmaku read for {index}/{len(scanned)}", flush=True)
+
+    # Pass 3: build every report (percentiles compare all members), then
+    # store the requested ones.
+    msg48 = Msg48Client(settings)
+    main_database = Database(settings.database_path)
+    main_database.initialize()
+    try:
+        gift_table = await _gift_table(msg48)
+        live_topics = summarized_live_topics(main_database)
+        reports = []
+        for member in scanned:
+            archived = load_archive(archive, member.pocket_id, "messages") or {"rows": [], "truncated_months": []}
+            room_fans = load_archive(archive, member.pocket_id, "room_fans")
+            result = build_member_report(
+                member=member, data_end=china_today(),
+                lives=load_archive(archive, member.pocket_id, "lives") or [],
+                live_aggregates=aggregates[member.pocket_id],
+                messages=_room_messages(archived["rows"]),
+                room_fans_by_month=(room_fans or {}).get("fans_by_month") or {},
+                room_gifts_by_month=(room_fans or {}).get("gifts_by_month") or {},
+                live_ranks=load_archive(archive, member.pocket_id, "live_ranks") or {},
+                interactions=interactions[member.pocket_id], partner_names=by_id,
+                background_texts=[text for owner_id, text in background if owner_id != member.pocket_id],
+                gift_table=gift_table, live_topics=live_topics,
+                moods=load_archive(archive, member.pocket_id, "moods"),
+                topic_summaries=load_archive(archive, member.pocket_id, "topic_summaries"),
+            )
+            result["member_pocket_id"] = member.pocket_id
+            result["notes"] = {
+                "truncated_months": archived["truncated_months"],
+                "room_fans_scanned": room_fans is not None,
+                "room_truncated_days": len((room_fans or {}).get("truncated_days") or []),
+                "members_scanned": len(scanned),
+                "members_total": len(members),
+            }
+            reports.append(result)
+        add_percentiles(reports)
+        add_topic_percentiles(reports)
+
+        for result in reports:
+            member = by_id[result["member_pocket_id"]]
+            if member_ids and member.pocket_id not in member_ids:
+                continue
+            try:
+                result["member_avatar"] = shrink_avatar(await msg48.fetch_avatar(member.avatar)) if member.avatar else None
+            except (AppError, ValueError, OSError):
+                result["member_avatar"] = None
+            result["generated_at"] = _now()
+            with main_database.connect() as connection:
+                connection.execute("DELETE FROM member_reports WHERE member_pocket_id = ?", (member.pocket_id,))
+                connection.execute(
+                    "INSERT INTO member_reports "
+                    "(member_pocket_id, scope, member_name, result_json, generated_at) VALUES (?, ?, ?, ?, ?)",
+                    (member.pocket_id, str(REPORT_YEAR), member.name,
+                     json.dumps(result, ensure_ascii=False), result["generated_at"]),
+                )
+            print(f"  report stored: {member.name}", flush=True)
+    finally:
+        await msg48.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Member annual reports")
+    commands = parser.add_subparsers(dest="command", required=True)
+    scan_parser = commands.add_parser("scan", help="download every in-group member's public data")
+    scan_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
+    scan_parser.add_argument("--refresh", action="store_true",
+                             help="re-download nicknames, messages and live lists")
+    scan_parser.add_argument("--reverse", action="store_true",
+                             help="start from the last member, so a second process can meet the first halfway")
+    rooms_parser = commands.add_parser("scan-rooms", help="download every fan message in each member's room")
+    rooms_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
+    rooms_parser.add_argument("--refresh", action="store_true", help="re-download rooms already scanned")
+    ranks_parser = commands.add_parser("scan-ranks", help="download each live's contribution board")
+    ranks_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
+    generate_parser = commands.add_parser("generate", help="build every scanned member's report")
+    generate_parser.add_argument("--member", action="append", default=[],
+                                 help="only store these members' reports; all members are still read")
+    args = parser.parse_args()
+    settings = Settings()
+    if args.command == "scan":
+        asyncio.run(scan(settings, args.member, args.refresh, args.reverse))
+    elif args.command == "scan-ranks":
+        asyncio.run(scan_ranks(settings, args.member))
+    elif args.command == "scan-rooms":
+        asyncio.run(scan_rooms(settings, args.member, args.refresh))
+    else:
+        asyncio.run(generate(settings, args.member))
+
+
+if __name__ == "__main__":
+    main()

@@ -1909,7 +1909,7 @@ def test_playback_track_is_public_and_user_can_request_translation(
     assert '<p class="eyebrow">Replay player</p>' in page.text
     assert '<p class="eyebrow">Synchronized replay</p>' not in page.text
     assert "i18n.js?v=20261126-6" in page.text
-    assert "styles.css?v=20261127-2" in page.text
+    assert "styles.css?v=20261129-1" in page.text
     assert "app.js?v=20260904-26" in page.text
     assert 'aria-keyshortcuts="Space"' in page.text
     assert 'id="danmaku-opacity"' not in page.text
@@ -2006,11 +2006,18 @@ def test_playback_track_is_public_and_user_can_request_translation(
 
     with TestClient(app) as bob:
         login(bob, "bob", "bob also has secure password")
+        disabled = bob.post(
+            f"/api/jobs/{job_id}/translations/en",
+            headers=csrf_headers(bob),
+        )
+        app.state.settings.subtitle_translation_enabled = True
         requested = bob.post(
             f"/api/jobs/{job_id}/translations/en",
             headers=csrf_headers(bob),
         )
 
+    assert disabled.status_code == 400
+    assert disabled.json()["error"]["code"] == "translation_disabled"
     assert requested.status_code == 202
     assert requested.json()["status"] == "queued"
 
