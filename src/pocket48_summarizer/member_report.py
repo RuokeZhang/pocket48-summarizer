@@ -386,14 +386,14 @@ def mood_stats(moods: list[list], start: date, end: date) -> dict:
         emotions[emotion] += 1
         topics.update(session_topics)
 
-    def score(sessions: int, valence_total: int) -> int | None:
-        """The average session rating (-2 to 2) on a 0-100 scale, where 50 is neutral."""
-        return round(50 + 25 * valence_total / sessions) if sessions >= MOOD_MIN_SESSIONS else None
+    def mean(sessions: int, valence_total: int) -> float | None:
+        """The average session rating (-2 to 2); add_mood_scores turns it into a score."""
+        return valence_total / sessions if sessions >= MOOD_MIN_SESSIONS else None
 
     return {
         "sessions": sum(emotions.values()),
-        "score": score(sum(emotions.values()), sum(valence_total for _, _, valence_total in monthly.values())),
-        "monthly": [{"month": month, "sessions": sessions, "score": score(sessions, valence_total),
+        "mean": mean(sum(emotions.values()), sum(valence_total for _, _, valence_total in monthly.values())),
+        "monthly": [{"month": month, "sessions": sessions, "mean": mean(sessions, valence_total),
                      "good_share": round(100 * good / sessions) if sessions >= MOOD_MIN_SESSIONS else None}
                     for month, (sessions, good, valence_total) in monthly.items()],
         "emotions": [{"name": name, "count": count, "share": round(100 * count / sum(emotions.values()), 1)}
@@ -501,6 +501,8 @@ PERCENTILE_METRICS = {
     "room": lambda report: report["totals"]["room"],
     "replies": lambda report: report["totals"]["replies"],
 }
+# Some new members' rooms are missing from the archive; a zero there is not a real zero.
+ROOM_PERCENTILE_METRICS = {"room", "replies"}
 
 
 def add_percentiles(reports: list[dict]) -> None:
@@ -509,18 +511,45 @@ def add_percentiles(reports: list[dict]) -> None:
     def beaten(value: float, others: list[float]) -> int | None:
         return int(100 * sum(other < value for other in others) / len(others)) if others else None
 
+    def comparable(other: dict, metric: str) -> bool:
+        return metric not in ROOM_PERCENTILE_METRICS or other["totals"]["room"] > 0
+
     for report in reports:
         team = [other for other in reports if other is not report
                 and (other["group_name"], other["team_name"]) == (report["group_name"], report["team_name"])]
         everyone = [other for other in reports if other is not report]
         report["percentiles"] = {
             metric: {
-                "all": beaten(value(report), [value(other) for other in everyone]),
-                "team": beaten(value(report), [value(other) for other in team]),
+                "all": beaten(value(report), [value(other) for other in everyone if comparable(other, metric)]),
+                "team": beaten(value(report), [value(other) for other in team if comparable(other, metric)]),
                 "team_size": len(team) + 1,
             }
             for metric, value in PERCENTILE_METRICS.items()
         }
+
+
+def add_mood_scores(reports: list[dict]) -> None:
+    """Mood score: the share of every labeled member's months (this year and last) with a
+    lower average session rating. The averages themselves sit close together, so a score
+    read straight off them would barely differ from month to month. good_beats ranks each
+    month's share of positive sessions the same way."""
+    periods = [period for report in reports if report.get("moods")
+               for period in (report["moods"], report["last_year"]["moods"])]
+    month_means = [month["mean"] for period in periods for month in period["monthly"] if month["mean"] is not None]
+    year_means = [period["mean"] for period in periods if period["mean"] is not None]
+    good_shares = [month["good_share"] for period in periods for month in period["monthly"]
+                   if month["good_share"] is not None]
+
+    def score(value: float | None, population: list[float]) -> int | None:
+        if value is None or len(population) < 2:
+            return None
+        return round(100 * sum(other < value for other in population) / (len(population) - 1))
+
+    for period in periods:
+        period["score"] = score(period.pop("mean"), year_means)
+        for month in period["monthly"]:
+            month["score"] = score(month.pop("mean"), month_means)
+            month["good_beats"] = score(month["good_share"], good_shares)
 
 
 def add_intimacy(reports: list[dict]) -> None:
@@ -938,6 +967,7 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             reports.append(result)
         add_percentiles(reports)
         add_mood_percentiles(reports)
+        add_mood_scores(reports)
         add_intimacy(reports)
         partner_avatars: dict[str, str | None] = {}
 

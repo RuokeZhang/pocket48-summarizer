@@ -11,6 +11,7 @@ from pocket48_summarizer.app import create_app
 from pocket48_summarizer.member_report import (
     add_intimacy,
     add_mood_percentiles,
+    add_mood_scores,
     add_percentiles,
     build_member_report,
     duration_seconds,
@@ -125,9 +126,9 @@ def test_build_member_report_compares_with_the_same_days_last_year():
         ("禹佳蔚", 5, 0), ("陈琳", 3, 5)]
     moods = report["moods"]
     assert moods["sessions"] == 6 and moods["emotions"][0] == {"name": "开心", "count": 4, "share": 66.7}
-    assert moods["monthly"][3] == {"month": "2026-04", "sessions": 5, "score": 65, "good_share": 80}
-    assert moods["monthly"][4] == {"month": "2026-05", "sessions": 1, "score": None, "good_share": None}
-    assert (moods["score"], last["moods"]["score"]) == (62, None)
+    assert moods["monthly"][3] == {"month": "2026-04", "sessions": 5, "mean": 0.6, "good_share": 80}
+    assert moods["monthly"][4] == {"month": "2026-05", "sessions": 1, "mean": None, "good_share": None}
+    assert (moods["mean"], last["moods"]["mean"]) == (0.5, None)
     assert last["moods"]["sessions"] == 1
     assert moods["topics"][0] == {"name": "日常生活", "share": 66.7, "summary": "睡觉犯困、点外卖"}
     assert moods["topics"][1]["summary"] == ""
@@ -144,6 +145,12 @@ def test_add_percentiles_against_everyone_and_the_team():
     assert reports[0]["percentiles"]["live_minutes"] == {"all": 66, "team": 100, "team_size": 2}
     assert reports[1]["percentiles"]["room"]["all"] == 0
     assert reports[1]["percentiles"]["replies"]["all"] == 0
+    # A member whose room is missing from the archive is left out of the room comparisons.
+    missing_room = report("E", "X", 500)
+    missing_room["totals"]["room"] = 0
+    add_percentiles([*reports, missing_room])
+    assert reports[0]["percentiles"]["room"]["all"] == 66
+    assert reports[0]["percentiles"]["live_minutes"]["all"] == 50
 
 
 def test_add_mood_percentiles_compares_members_with_mood_labels():
@@ -158,6 +165,27 @@ def test_add_mood_percentiles_compares_members_with_mood_labels():
     assert [reports[index]["moods"]["emotions"][0]["beats"] for index in range(3)] == [0, 100, 50]
     assert reports[0]["moods"]["members_compared"] == 3
     assert reports[3]["moods"] is None
+
+
+def test_add_mood_scores_rank_months_against_every_members_months():
+    def period(year_mean, month_means):
+        return {"mean": year_mean, "monthly": [
+            {"month": f"2026-{index:02d}", "mean": mean, "good_share": None if mean is None else round(100 - 100 * mean)}
+            for index, mean in enumerate(month_means, start=1)]}
+    reports = [
+        {"moods": period(0.3, [0.1, 0.5, None]), "last_year": {"moods": period(0.2, [0.2])}},
+        {"moods": period(0.1, [0.3, 0.4, 0.0]), "last_year": {"moods": period(None, [])}},
+        {"moods": None},
+    ]
+    add_mood_scores(reports)
+    assert [month["score"] for month in reports[0]["moods"]["monthly"]] == [20, 100, None]
+    assert [month["score"] for month in reports[1]["moods"]["monthly"]] == [60, 80, 0]
+    assert [month["good_beats"] for month in reports[1]["moods"]["monthly"]] == [40, 20, 100]
+    assert reports[0]["moods"]["monthly"][2]["good_beats"] is None
+    assert reports[0]["last_year"]["moods"]["monthly"][0]["score"] == 40
+    assert (reports[0]["moods"]["score"], reports[0]["last_year"]["moods"]["score"]) == (100, 50)
+    assert (reports[1]["moods"]["score"], reports[1]["last_year"]["moods"]["score"]) == (0, None)
+    assert "mean" not in reports[0]["moods"] and "mean" not in reports[0]["moods"]["monthly"][0]
 
 
 def test_add_intimacy_ranks_by_the_partners_share_not_the_count():
