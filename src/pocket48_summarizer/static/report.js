@@ -5,6 +5,10 @@
   const PAD = 32;
   const CW = W - PAD * 2;
   const SCALE = 2;
+  // iPhone and iPad browsers draw nothing on a canvas over 4096×4096 pixels in area, and
+  // Firefox refuses sides over 32767, so long posters are rendered at a lower scale.
+  const MAX_CANVAS_AREA = 4096 * 4096;
+  const MAX_CANVAS_SIDE = 32767;
   const FONT = "FusionPixel";
   const C = {
     navy: "#262840", navyPanel: "#33365A", navyLine: "#4A4D78",
@@ -1176,11 +1180,12 @@
     const measureCanvas = document.createElement("canvas");
     const draw = report.kind === "member" ? memberLayout : layout;
     const height = Math.ceil(draw({ ctx: measureCanvas.getContext("2d"), draw: false, images, interactive }, report));
-    canvas.width = W * SCALE;
-    canvas.height = height * SCALE;
+    const scale = Math.min(SCALE, Math.sqrt(MAX_CANVAS_AREA / (W * height)), MAX_CANVAS_SIDE / height);
+    canvas.width = Math.floor(W * scale);
+    canvas.height = Math.floor(height * scale);
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
-    ctx.scale(SCALE, SCALE);
+    ctx.scale(scale, scale);
     const hotspots = [];
     draw({ ctx, draw: true, images, interactive, hotspots }, report);
     return { height, hotspots };
