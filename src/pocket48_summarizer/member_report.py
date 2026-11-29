@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import gzip
 import json
+import math
 import re
 import zlib
 from collections import Counter, defaultdict
@@ -71,6 +72,10 @@ ROOM_KINDS = {
 RADIO_LIVE_TYPE = 2
 BACKGROUND_TEXTS_PER_MEMBER = 400
 PARTNER_TOP_N = 10
+PARTNER_MIN_INTERACTIONS = 3
+CATCHPHRASE_MIN_COUNT = 5
+CATCHPHRASE_MIN_LIFT = 2
+CATCHPHRASE_TOP_N = 6
 # Visits are counted on both sides, so a pair has the same count in each member's report.
 MUTUAL_METRICS = ("room_to", "room_from", "danmaku_to", "danmaku_from")
 INTIMACY_MIN_INTERACTIONS = 5
@@ -203,6 +208,17 @@ def same_day_last_year(day: date) -> date:
     return day.replace(year=day.year - 1, day=28) if (day.month, day.day) == (2, 29) else day.replace(year=day.year - 1)
 
 
+def average_time_of_day(minutes_of_day: list[int]) -> str | None:
+    """The mean time on a 24-hour clock, as HH:MM. Times are averaged as points on a circle, so
+    23:00 and 01:00 average to midnight instead of noon."""
+    if not minutes_of_day:
+        return None
+    angles = [2 * math.pi * minutes / 1440 for minutes in minutes_of_day]
+    mean_angle = math.atan2(sum(math.sin(angle) for angle in angles), sum(math.cos(angle) for angle in angles))
+    mean_minutes = round(mean_angle % (2 * math.pi) * 1440 / (2 * math.pi)) % 1440
+    return f"{mean_minutes // 60:02d}:{mean_minutes % 60:02d}"
+
+
 def period_stats(
     member: ReportMember,
     start: date,
@@ -226,6 +242,7 @@ def period_stats(
     monthly = {month: {"month": month, "lives": 0, "live_minutes": 0, "room": 0} for month in _months(start, end)}
     active_days: set[str] = set()
     start_hours = [0] * 24
+    start_minutes: list[int] = []
     period_lives = [live for live in lives if in_period(live[1])]
     authors: Counter = Counter()
     gift_senders: Counter = Counter()
@@ -243,6 +260,7 @@ def period_stats(
         monthly[moment.strftime("%Y-%m")]["live_minutes"] += round(duration_s / 60)
         active_days.add(moment.date().isoformat())
         start_hours[moment.hour] += 1
+        start_minutes.append(moment.hour * 60 + moment.minute)
         aggregate = live_aggregates.get(live_id)
         if aggregate is None:
             continue
@@ -352,10 +370,15 @@ def period_stats(
             "room_fan_messages": sum(entry[1] for entry in room_fans.values()),
             "active_days": len(active_days),
             "total_days": (end - start).days + 1,
+            # From her first to her last day with a live or a room message, so a member who
+            # joined or came back mid-year is compared on the days she was actually around.
+            "presence_days": ((date.fromisoformat(max(active_days)) - date.fromisoformat(min(active_days))).days + 1
+                              if active_days else 0),
         },
         "room_kinds": {kind: kinds[kind] for kind in [*dict.fromkeys(ROOM_KINDS.values()), "other"]},
         "monthly": list(monthly.values()),
         "start_hours": start_hours,
+        "average_start": average_time_of_day(start_minutes),
         "room_hours": room_hours,
         "longest_live": live_card(longest[0], longest[1], longest[2], longest[3]) if longest else None,
         "top_lives": top_lives,
@@ -404,6 +427,61 @@ def mood_stats(moods: list[list], start: date, end: date) -> dict:
     }
 
 
+def score_catchphrases(candidates: list[str], texts: list[str], previous_texts: list[str],
+                       background_texts: list[str]) -> dict:
+    """Catchphrases proposed by a language model (scripts/label_room_emotions.py), which reads
+    whole phrases where n-gram counting cuts sentences into fragments. Only the wording comes
+    from the model: the counts are real, and a phrase stays only if she says it clearly more
+    often than the other members do."""
+    background = "\n".join(background_texts)
+    items = []
+    for phrase in dict.fromkeys(candidates):
+        total = sum(phrase in text for text in texts)
+        if total < CATCHPHRASE_MIN_COUNT:
+            continue
+        background_rate = max(background.count(phrase), 1) / max(len(background_texts), 1)
+        lift = total / len(texts) / background_rate
+        if lift >= CATCHPHRASE_MIN_LIFT and not any(phrase in kept["phrase"] or kept["phrase"] in phrase for kept in items):
+            items.append({"phrase": phrase, "total": total, "lift": round(lift, 1),
+                          "last_year": sum(phrase in text for text in previous_texts)})
+    items.sort(key=lambda item: (-item["total"], item["phrase"]))
+    return {"items": items[:CATCHPHRASE_TOP_N]}
+
+
+INTERACTION_BOARDS = [
+    ("最爱串门", "去其他成员的房间留言、去她们的直播间发弹幕，加在一起", ("room_to", "danmaku_to")),
+    ("最受欢迎", "房间里收到其他成员的留言、直播间里收到她们的弹幕，加在一起", ("room_from", "danmaku_from")),
+    ("最爱去别人直播间", "去其他成员的直播间发弹幕", ("danmaku_to",)),
+    ("最爱去别人房间", "去其他成员的房间留言", ("room_to",)),
+    ("直播间最热闹", "直播间里收到其他成员的弹幕", ("danmaku_from",)),
+    ("房间最热闹", "房间里收到其他成员的留言", ("room_from",)),
+]
+INTERACTION_BOARD_SIZE = 10
+
+
+def interaction_rankings(interactions: dict[str, dict[str, dict[str, Counter]]], members: dict[str, ReportMember],
+                         start: date, end: date) -> list[dict]:
+    """Leaderboards of who visits the other members the most and who is visited the most.
+    interactions: {member id: {metric: {other member id: Counter(China date -> count)}}}."""
+    boards = []
+    for title, note, metrics in INTERACTION_BOARDS:
+        rows = []
+        for member_id, member in members.items():
+            per_partner: Counter = Counter()
+            for metric in metrics:
+                for other_id, by_day in interactions[member_id][metric].items():
+                    per_partner[other_id] += sum(count for day, count in by_day.items()
+                                                 if start.isoformat() <= day <= end.isoformat())
+            count = sum(per_partner.values())
+            if count:
+                rows.append({"member_pocket_id": member_id, "name": member.name, "group_name": member.group_name,
+                             "team_name": member.team_name, "count": count,
+                             "members": sum(1 for partner_count in per_partner.values() if partner_count)})
+        rows.sort(key=lambda row: (-row["count"], row["name"]))
+        boards.append({"title": title, "note": note, "rows": rows[:INTERACTION_BOARD_SIZE]})
+    return boards
+
+
 def build_member_report(
     *,
     member: ReportMember,
@@ -421,6 +499,9 @@ def build_member_report(
     live_topics: dict[str, list[str]] | None = None,
     moods: list[list] | None = None,
     topic_summaries: dict[str, str] | None = None,
+    emotion_summaries: dict[str, str] | None = None,
+    monthly_events: dict[str, str] | None = None,
+    catchphrase_candidates: list[str] | None = None,
 ) -> dict:
     """REPORT_YEAR so far, compared with the same days of the year before.
     lives: [live_id, started_ms, title, duration_s, live_type] from the archive.
@@ -435,9 +516,12 @@ def build_member_report(
 
     texts = current.pop("texts")
     previous_texts = previous.pop("texts")
-    phrases = extract_catchphrases({REPORT_YEAR: texts}, background_texts, member.name)
-    for item in phrases["items"]:
-        item["last_year"] = sum(1 for text in previous_texts if item["phrase"] in text)
+    if catchphrase_candidates:
+        phrases = score_catchphrases(catchphrase_candidates, texts, previous_texts, background_texts)
+    else:
+        phrases = extract_catchphrases({REPORT_YEAR: texts}, background_texts, member.name)
+        for item in phrases["items"]:
+            item["last_year"] = sum(1 for text in previous_texts if item["phrase"] in text)
     ha_runs = [len(run) for text in texts for run in re.findall(r"哈+", text)]
 
     def interaction_total(by_member: dict[str, Counter], other_id: str, start: date, end: date) -> int:
@@ -455,7 +539,7 @@ def build_member_report(
         row["total"] = sum(row[metric] for metric in interactions)
         row["last_year_total"] = sum(interaction_total(by_member, other_id, previous_start, previous_end)
                                      for by_member in interactions.values())
-        if row["total"]:
+        if row["total"] >= PARTNER_MIN_INTERACTIONS:
             partners.append(row)
     partners.sort(key=lambda row: (-row["total"], row["name"]))
 
@@ -463,6 +547,8 @@ def build_member_report(
     if current_moods:
         for topic in current_moods["topics"]:
             topic["summary"] = (topic_summaries or {}).get(topic["name"], "")
+        for emotion in current_moods["emotions"]:
+            emotion["summary"] = (emotion_summaries or {}).get(emotion["name"], "")
 
     return {
         "version": MEMBER_REPORT_VERSION,
@@ -480,6 +566,8 @@ def build_member_report(
                    if (count := sum(interaction_total(interactions[metric], other_id, current_start, current_end)
                                     for metric in MUTUAL_METRICS))},
         "moods": current_moods,
+        "events": [{"month": month, "text": (monthly_events or {})[month]}
+                   for month in _months(current_start, current_end) if month in (monthly_events or {})],
         "last_year": {
             "year": REPORT_YEAR - 1,
             "data_end": previous_end.isoformat(),
@@ -495,14 +583,24 @@ def build_member_report(
     }
 
 
+def _per_presence_day(report: dict, key: str) -> float:
+    presence_days = report["totals"].get("presence_days")
+    return report["totals"][key] / presence_days if presence_days else 0.0
+
+
 PERCENTILE_METRICS = {
     "live_minutes": lambda report: report["totals"]["live_minutes"],
     "longest_live": lambda report: (report["longest_live"] or {}).get("minutes", 0),
     "room": lambda report: report["totals"]["room"],
     "replies": lambda report: report["totals"]["replies"],
+    "live_minutes_daily": lambda report: _per_presence_day(report, "live_minutes"),
+    "room_daily": lambda report: _per_presence_day(report, "room"),
+    "replies_daily": lambda report: _per_presence_day(report, "replies"),
 }
 # Some new members' rooms are missing from the archive; a zero there is not a real zero.
-ROOM_PERCENTILE_METRICS = {"room", "replies"}
+ROOM_PERCENTILE_METRICS = {"room", "replies", "room_daily", "replies_daily"}
+# Listed as in the group but not active in it, so she is left out of everyone's comparisons.
+PERCENTILE_EXCLUDED_NAMES = {"武博涵"}
 
 
 def add_percentiles(reports: list[dict]) -> None:
@@ -515,9 +613,10 @@ def add_percentiles(reports: list[dict]) -> None:
         return metric not in ROOM_PERCENTILE_METRICS or other["totals"]["room"] > 0
 
     for report in reports:
-        team = [other for other in reports if other is not report
-                and (other["group_name"], other["team_name"]) == (report["group_name"], report["team_name"])]
-        everyone = [other for other in reports if other is not report]
+        everyone = [other for other in reports
+                    if other is not report and other["member_name"] not in PERCENTILE_EXCLUDED_NAMES]
+        team = [other for other in everyone
+                if (other["group_name"], other["team_name"]) == (report["group_name"], report["team_name"])]
         report["percentiles"] = {
             metric: {
                 "all": beaten(value(report), [value(other) for other in everyone if comparable(other, metric)]),
@@ -566,6 +665,22 @@ def add_intimacy(reports: list[dict]) -> None:
             if other_id in by_id and other_id != report["member_pocket_id"] and count >= INTIMACY_MIN_INTERACTIONS
         ]
         report["intimacy"] = sorted(rows, key=lambda row: (-row["share"], -row["count"], row["name"]))[:PARTNER_TOP_N]
+        # The same share for a whole team: of its members' visits, how many involve her.
+        team_counts: Counter = Counter()
+        team_totals: Counter = Counter()
+        for other_id, other in by_id.items():
+            if other_id != report["member_pocket_id"]:
+                team = (other["group_name"], other["team_name"])
+                team_counts[team] += report["mutual"].get(other_id, 0)
+                team_totals[team] += totals[other_id]
+        team_rows = [
+            {"group_name": group_name, "team_name": team_name, "count": count,
+             "share": round(100 * count / team_totals[group_name, team_name], 1),
+             "own": (group_name, team_name) == (report["group_name"], report["team_name"])}
+            for (group_name, team_name), count in team_counts.items() if count >= INTIMACY_MIN_INTERACTIONS
+        ]
+        report["team_intimacy"] = sorted(
+            team_rows, key=lambda row: (-row["share"], -row["count"], row["group_name"], row["team_name"]))
     for report in reports:
         del report["mutual"]
 
@@ -588,14 +703,10 @@ def add_mood_percentiles(reports: list[dict]) -> None:
                     if others else None)
 
 
-async def scan_member(
-    database: Database,
-    repository: AnnualReportRepository,
-    pocket48: Pocket48Client,
-    msg48: Msg48Client,
-    member: ReportMember,
-    refresh: bool,
+async def scan_member_messages(
+    database: Database, msg48: Msg48Client, member: ReportMember, refresh: bool
 ) -> None:
+    """Historical nicknames and the member's own archived room messages."""
     member_id = member.pocket_id
     if refresh or load_archive(database, member_id, "nicknames") is None:
         nicknames = await msg48.user_nicknames(member_id)
@@ -615,11 +726,20 @@ async def scan_member(
                  message.msg_type, message.content]
                 for message in messages
             )
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(1)
         rows.sort(key=lambda row: row[0])
         store_archive(database, member_id, "messages",
                       {"rows": rows, "truncated_months": truncated_months})
 
+
+async def scan_member(
+    database: Database,
+    repository: AnnualReportRepository,
+    pocket48: Pocket48Client,
+    member: ReportMember,
+    refresh: bool,
+) -> None:
+    member_id = member.pocket_id
     lives = load_archive(database, member_id, "lives")
     if refresh or lives is None:
         entries = await pocket48.list_member_replays(
@@ -736,7 +856,7 @@ async def scan_member_room(
     print(f"  {member.name}: {total} fan messages, {len(truncated_days)} truncated days", flush=True)
 
 
-async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool) -> None:
+async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool, reverse: bool) -> None:
     database = archive_database(settings)
     repository = AnnualReportRepository(database, settings)
     msg48 = Msg48Client(settings)
@@ -748,6 +868,8 @@ async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool) -
         targets = [member for member in members if member.in_group]
         if member_ids:
             targets = [member for member in targets if member.pocket_id in member_ids]
+        if reverse:
+            targets.reverse()
         consecutive_failures = 0
         for index, member in enumerate(targets, start=1):
             if not refresh and load_archive(database, member.pocket_id, "room_fans") is not None:
@@ -823,12 +945,22 @@ async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse
             targets = [member for member in targets if member.pocket_id in member_ids]
         if reverse:
             targets.reverse()
+        consecutive_failures = 0
         for index, member in enumerate(targets, start=1):
             print(f"[{index}/{len(targets)}] {member.group_name} {member.name}", flush=True)
-            try:
-                await scan_member(database, repository, pocket48, msg48, member, refresh)
-            except AppError as exc:
-                print(f"  {member.name} failed: {exc.code}, will retry on the next run", flush=True)
+            # Lives and danmaku (Pocket48) and room messages (msg48) fail
+            # independently, so a msg48 hiccup never skips the danmaku.
+            failed = False
+            for label, step in (("danmaku", scan_member(database, repository, pocket48, member, refresh)),
+                                ("messages", scan_member_messages(database, msg48, member, refresh))):
+                try:
+                    await step
+                except AppError as exc:
+                    failed = True
+                    print(f"  {member.name} {label} failed: {exc.code}, will retry on the next run", flush=True)
+            consecutive_failures = consecutive_failures + 1 if failed else 0
+            if failed:
+                await asyncio.sleep(min(900, 60 * consecutive_failures))
     finally:
         await pocket48.close()
         await msg48.close()
@@ -955,6 +1087,9 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 gift_table=gift_table, live_topics=live_topics,
                 moods=load_archive(archive, member.pocket_id, "moods"),
                 topic_summaries=load_archive(archive, member.pocket_id, "topic_summaries"),
+                emotion_summaries=load_archive(archive, member.pocket_id, "emotion_summaries"),
+                monthly_events=load_archive(archive, member.pocket_id, "monthly_events"),
+                catchphrase_candidates=load_archive(archive, member.pocket_id, "catchphrase_candidates"),
             )
             result["member_pocket_id"] = member.pocket_id
             result["notes"] = {
@@ -969,6 +1104,18 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
         add_mood_percentiles(reports)
         add_mood_scores(reports)
         add_intimacy(reports)
+        if reports:
+            rankings = {
+                "generated_at": _now(), "year": REPORT_YEAR, "data_end": reports[0]["data_end"],
+                "members_scanned": len(scanned), "members_total": len(members),
+                "boards": interaction_rankings(interactions, by_id, date(REPORT_YEAR, 1, 1),
+                                               date.fromisoformat(reports[0]["data_end"])),
+            }
+            with main_database.connect() as connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO interaction_rankings (id, result_json, generated_at) VALUES (1, ?, ?)",
+                    (json.dumps(rankings, ensure_ascii=False), rankings["generated_at"]),
+                )
         partner_avatars: dict[str, str | None] = {}
 
         async def partner_avatar(partner: ReportMember) -> str | None:
@@ -1017,6 +1164,7 @@ def main() -> None:
     rooms_parser = commands.add_parser("scan-rooms", help="download every fan message in each member's room")
     rooms_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
     rooms_parser.add_argument("--refresh", action="store_true", help="re-download rooms already scanned")
+    rooms_parser.add_argument("--reverse", action="store_true", help="start from the last member")
     ranks_parser = commands.add_parser("scan-ranks", help="download each live's contribution board")
     ranks_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
     generate_parser = commands.add_parser("generate", help="build every scanned member's report")
@@ -1029,7 +1177,7 @@ def main() -> None:
     elif args.command == "scan-ranks":
         asyncio.run(scan_ranks(settings, args.member))
     elif args.command == "scan-rooms":
-        asyncio.run(scan_rooms(settings, args.member, args.refresh))
+        asyncio.run(scan_rooms(settings, args.member, args.refresh, args.reverse))
     else:
         asyncio.run(generate(settings, args.member))
 

@@ -33,6 +33,7 @@ PUSH_TABLES=(
   video_clip_exports
   member_reports
   election_analysis
+  interaction_rankings
 )
 
 DRY_RUN=false

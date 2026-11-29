@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import re
 from dataclasses import asdict
@@ -2431,9 +2432,43 @@ async def annual_report_page(request: Request) -> Response:
     )
 
 
+MEMBER_REPORT_GROUP_ORDER = ["SNH48", "GNZ48", "BEJ48"]
+
+
+def grouped_member_reports(reports: list[dict], search_texts: dict[str, str]) -> list[dict]:
+    """Member reports as groups, then teams: SNH48, GNZ48 and BEJ48 first. Teams follow
+    the letters of the group's name (SNH48: SII, NII, HII), then any other team, then trainees."""
+    teams_by_group: dict[str, dict[str, list[dict]]] = {}
+    for report in reports:
+        name_and_team = f"{report['member_name']} {report['group_name']} {report['team_name']}".casefold()
+        member = {**report, "search_text": search_texts.get(report["member_pocket_id"], name_and_team)}
+        teams_by_group.setdefault(report["group_name"], {}).setdefault(report["team_name"], []).append(member)
+
+    def group_position(group_name: str) -> tuple[int, str]:
+        known = group_name in MEMBER_REPORT_GROUP_ORDER
+        return (MEMBER_REPORT_GROUP_ORDER.index(group_name) if known else len(MEMBER_REPORT_GROUP_ORDER), group_name)
+
+    def team_position(group_name: str, team_name: str) -> tuple[int, str]:
+        if team_name == "预备生":
+            return (len(group_name) + 1, team_name)
+        letter_position = group_name.find(team_name.removeprefix("TEAM ")[:1])
+        return (letter_position if letter_position >= 0 else len(group_name), team_name)
+
+    return [
+        {
+            "name": group_name,
+            "count": sum(len(members) for members in teams.values()),
+            "teams": [{"name": team_name, "members": teams[team_name]}
+                      for team_name in sorted(teams, key=lambda team_name: team_position(group_name, team_name))],
+        }
+        for group_name, teams in sorted(teams_by_group.items(), key=lambda item: group_position(item[0]))
+    ]
+
+
 @router.get("/report/member", response_class=HTMLResponse)
 async def member_report_list_page(request: Request) -> Response:
     context = optional_auth(request)
+    annual_reports = request.app.state.annual_reports
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="report.html",
@@ -2441,7 +2476,10 @@ async def member_report_list_page(request: Request) -> Response:
             "current_user": context.user if context else None,
             "csrf_token": context.csrf_token if context else "",
             "report_tab": "member",
-            "member_reports": request.app.state.annual_reports.member_report_list(),
+            "member_groups": grouped_member_reports(
+                annual_reports.member_report_list(),
+                {member.pocket_id: member.search_text for member in annual_reports.list_members()},
+            ),
         },
     )
 
@@ -2457,6 +2495,24 @@ async def election_analysis_page(request: Request) -> Response:
             "csrf_token": context.csrf_token if context else "",
             "report_tab": "election",
             "election": request.app.state.annual_reports.election_analysis(),
+        },
+    )
+
+
+@router.get("/report/interactions", response_class=HTMLResponse)
+async def interaction_rankings_page(request: Request) -> Response:
+    context = optional_auth(request)
+    annual_reports = request.app.state.annual_reports
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="report.html",
+        context={
+            "current_user": context.user if context else None,
+            "csrf_token": context.csrf_token if context else "",
+            "report_tab": "interactions",
+            "interactions": annual_reports.interaction_rankings(),
+            "members_with_avatar": {report["member_pocket_id"] for report in annual_reports.member_report_list()
+                                    if report["has_avatar"]},
         },
     )
 
@@ -2480,11 +2536,24 @@ async def member_report_page(request: Request, pocket_id: str) -> Response:
 
 
 @router.get("/api/member-reports/{pocket_id}")
-async def member_report_data(request: Request, pocket_id: str) -> dict:
-    result = request.app.state.annual_reports.member_report(pocket_id, "2026") if pocket_id.isdigit() else None
-    if result is None:
+async def member_report_data(request: Request, pocket_id: str) -> Response:
+    report_json = request.app.state.annual_reports.member_report_json(pocket_id, "2026") if pocket_id.isdigit() else None
+    if report_json is None:
         raise AppError("report_not_found", "这位成员的年报还没有生成", False)
-    return result
+    # Reports only change when they are regenerated, so browsers may keep them for a while.
+    return Response(report_json, media_type="application/json", headers={"Cache-Control": "public, max-age=300"})
+
+
+@router.get("/api/member-reports/{pocket_id}/avatar")
+async def member_report_avatar(request: Request, pocket_id: str) -> Response:
+    avatar = (request.app.state.annual_reports.member_report_avatar(pocket_id, "2026") if pocket_id.isdigit() else None) or ""
+    if not avatar.startswith("data:image/jpeg;base64,"):
+        raise AppError("report_not_found", "这位成员没有头像", False)
+    return Response(
+        base64.b64decode(avatar.split(",", 1)[1]),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @router.get("/admin/reports", response_class=HTMLResponse)

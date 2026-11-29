@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
-  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-11"></script>
+  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-26"></script>
 {% endblock %}
 {% block content %}
 <section class="report-page">
@@ -10,6 +10,7 @@
     <a href="/report/member"{% if report_tab == "member" %} class="is-active" aria-current="page"{% endif %}>成员版</a>
     <a href="/report"{% if report_tab == "fan" %} class="is-active" aria-current="page"{% endif %}>粉丝版</a>
     <a href="/report/election"{% if report_tab == "election" %} class="is-active" aria-current="page"{% endif %}>总选分析</a>
+    <a href="/report/interactions"{% if report_tab == "interactions" %} class="is-active" aria-current="page"{% endif %}>互动排行</a>
   </nav>
 {% endif %}
 {% if member_report %}
@@ -20,8 +21,12 @@
   <div id="member-report" data-member-id="{{ member_report.pocket_id }}" data-member-name="{{ member_report.name }}">
     <div id="report-status" class="report-status" role="status">正在读取报告……</div>
     <div id="report-output" class="report-output" hidden>
-      <div class="report-actions">
-        <button id="report-download" class="primary-button" type="button">下载 PNG</button>
+      <div class="report-toolbar">
+        <a href="/report/member">‹ 全部成员</a>
+        <button id="report-download" type="button">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v8m0 0-3-3m3 3 3-3M3 13h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          保存海报
+        </button>
       </div>
       <canvas id="report-canvas" class="report-canvas"></canvas>
     </div>
@@ -38,18 +43,68 @@
     <h1>成员年报</h1>
     <p>每位成员一份 2026 年报：直播、房间、心情、粉丝、礼物、口头禅、在全团和队内的排名，以及和其他成员的互动，并和 2025 年同期对比。</p>
   </div>
-  {% if member_reports %}
-    <div class="report-history">
-      <input id="member-report-search" type="search" autocomplete="off" maxlength="40" placeholder="搜索名字、拼音、昵称或队伍">
-      <select id="member-report-select">
-        {% for member in member_reports %}
-          <option value="{{ member.member_pocket_id }}" data-search="{{ (member.member_name ~ ' ' ~ member.group_name ~ ' ' ~ member.team_name) | lower }}">{{ member.member_name }} · {{ member.group_name }} {{ member.team_name }}</option>
+  {% if member_groups %}
+    <input id="member-report-search" class="member-search" type="search" autocomplete="off" maxlength="40"
+      placeholder="搜索名字、拼音、昵称或队伍，回车直接打开" aria-label="搜索成员">
+    <p id="member-report-empty" class="report-notice" hidden>没有找到这位成员的年报。</p>
+    {% for group in member_groups %}
+      <section class="member-group">
+        <h2>{{ group.name }} <small>{{ group.count }} 位</small></h2>
+        {% for team in group.teams %}
+          <div class="member-team">
+            <h3>{{ team.name }}</h3>
+            <div class="member-grid">
+              {% for member in team.members %}
+                <a class="member-card" href="/report/member/{{ member.member_pocket_id }}" data-search="{{ member.search_text }}">
+                  {% if member.has_avatar %}
+                    <img class="member-avatar" src="/api/member-reports/{{ member.member_pocket_id }}/avatar" alt="" width="72" height="72" loading="lazy">
+                  {% else %}
+                    <span class="member-avatar" aria-hidden="true">{{ member.member_name[:1] }}</span>
+                  {% endif %}
+                  <span>{{ member.member_name }}</span>
+                </a>
+              {% endfor %}
+            </div>
+          </div>
         {% endfor %}
-      </select>
-      <button id="member-report-open" class="secondary-button" type="button">查看成员年报</button>
-    </div>
+      </section>
+    {% endfor %}
   {% else %}
     <p class="report-notice">成员年报还没有生成。</p>
+  {% endif %}
+{% elif report_tab == "interactions" %}
+  <div class="report-intro">
+    <h1>互动排行</h1>
+    <p>成员之间谁最爱串门，谁的房间和直播间最热闹？只统计成员和成员之间的互动：去对方房间留言，去对方直播间发弹幕。</p>
+  </div>
+  {% if not interactions %}
+    <p class="report-notice">互动排行还没有生成。</p>
+  {% else %}
+    <div class="ranking-boards">
+      {% for board in interactions.boards %}
+        <section class="report-history ranking-board">
+          <h2>{{ board.title }}</h2>
+          <p class="report-hint">{{ board.note }}</p>
+          <ol>
+            {% for row in board.rows %}
+              <li>
+                <span class="ranking-place">{{ loop.index }}</span>
+                <a class="ranking-member" href="/report/member/{{ row.member_pocket_id }}">
+                  {% if row.member_pocket_id in members_with_avatar %}
+                    <img class="member-avatar" src="/api/member-reports/{{ row.member_pocket_id }}/avatar" alt="" width="44" height="44" loading="lazy">
+                  {% else %}
+                    <span class="member-avatar" aria-hidden="true">{{ row.name[:1] }}</span>
+                  {% endif %}
+                  <span>{{ row.name }}<small>{{ row.group_name }} {{ row.team_name }}</small></span>
+                </a>
+                <span class="ranking-count">{{ "{:,}".format(row.count) }} 次<small>{{ row.members }} 位成员</small></span>
+              </li>
+            {% endfor %}
+          </ol>
+        </section>
+      {% endfor %}
+    </div>
+    <p class="report-hint">统计 {{ interactions.year }} 年 1 月 1 日到 {{ interactions.data_end }}，只包含已收录的 {{ interactions.members_scanned }} / {{ interactions.members_total }} 位在团成员。直播弹幕按成员用过的昵称在对应时间段内匹配，房间留言按账号匹配，可能有遗漏；“位成员”是和多少位不同的成员有过这种互动。数据来自口袋48公开回放弹幕和 msg48.org 公开房间存档。</p>
   {% endif %}
 {% elif report_tab == "election" %}
   {% macro reading(correlation, higher, lower) %}{% if correlation.p < 0.05 %}{{ higher if correlation.rho > 0 else lower }}{% else %}看不出明显关系{% endif %}{% endmacro %}
@@ -166,7 +221,7 @@
     <p data-i18n="reportLede">输入口袋48 UID、选一位主推成员，自动统计你在成员房间和直播间的发言，生成一张像素风长海报。全程按固定规则计算，不使用大模型。</p>
   </div>
 
-  <details id="report-sample" class="report-sample" data-sample-url="{{ url_for('static', path='/report-sample.json') }}?v=20261127-2">
+  <details id="report-sample" class="report-sample" data-sample-url="{{ url_for('static', path='/report-sample.json') }}?v=20261129-1">
     <summary data-i18n="reportSampleToggle">预览效果（示例海报）</summary>
     <p class="report-hint" data-i18n="reportSampleCaption">示例来自站长“花果山大当家RUOKE”，主推杨晔，统计 2025—2026。</p>
     <canvas id="report-sample-canvas" class="report-canvas"></canvas>

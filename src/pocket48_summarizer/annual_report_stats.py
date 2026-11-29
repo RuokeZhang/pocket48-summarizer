@@ -28,6 +28,8 @@ CATCHPHRASE_MIN_LIFT = 5.0
 CATCHPHRASE_TOP_N = 6
 CATCHPHRASE_BG_SAMPLE = 80000
 CATCHPHRASE_FILLER = set("哈啊嗯哦呜嘿哇嘤咦诶欸唉呀哟喔嗷么了的是我你他她着呢吧啦哒呀喂")
+# A phrase made only of numerals ("十六") is a number, not a catchphrase.
+CATCHPHRASE_NUMERALS = set("零〇一二三四五六七八九十百千万两")
 _CJK_RUN_RE = re.compile(r"[一-鿿]+")
 # Pocket48 chat stickers arrive inline as "[拥抱]" / "【鼓掌】". They are room-only
 # icons, so the word inside is not a catchphrase; strip the whole code first.
@@ -86,6 +88,7 @@ def extract_catchphrases(
         for gram, count in fan_doc_freq.items()
         if count >= CATCHPHRASE_MIN_SUPPORT
         and not all(char in CATCHPHRASE_FILLER for char in gram)
+        and not all(char in CATCHPHRASE_NUMERALS for char in gram)
         and gram not in member_name
         and not any(bigram in gram for bigram in member_bigrams)
     }

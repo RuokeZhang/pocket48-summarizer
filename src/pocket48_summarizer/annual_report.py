@@ -388,6 +388,29 @@ class AnnualReportRepository:
             ).fetchone()
         return json.loads(row["result_json"]) if row else None
 
+    def member_report_json(self, pocket_id: str, scope: str) -> str | None:
+        """The stored report text as it is, so serving it costs one read and no re-encoding."""
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT result_json FROM member_reports WHERE member_pocket_id = ? AND scope = ?",
+                (pocket_id, scope),
+            ).fetchone()
+        return row["result_json"] if row else None
+
+    def member_report_avatar(self, pocket_id: str, scope: str) -> str | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT json_extract(result_json, '$.member_avatar') AS avatar FROM member_reports "
+                "WHERE member_pocket_id = ? AND scope = ?",
+                (pocket_id, scope),
+            ).fetchone()
+        return row["avatar"] if row else None
+
+    def interaction_rankings(self) -> dict | None:
+        with self.database.connect() as connection:
+            row = connection.execute("SELECT result_json FROM interaction_rankings").fetchone()
+        return json.loads(row["result_json"]) if row else None
+
     def election_analysis(self) -> dict | None:
         with self.database.connect() as connection:
             row = connection.execute("SELECT result_json FROM election_analysis").fetchone()
@@ -399,7 +422,8 @@ class AnnualReportRepository:
                 """
                 SELECT member_pocket_id, member_name,
                        json_extract(result_json, '$.group_name') AS group_name,
-                       json_extract(result_json, '$.team_name') AS team_name
+                       json_extract(result_json, '$.team_name') AS team_name,
+                       json_extract(result_json, '$.member_avatar') IS NOT NULL AS has_avatar
                 FROM member_reports WHERE scope = '2026'
                 ORDER BY group_name, team_name, member_name
                 """

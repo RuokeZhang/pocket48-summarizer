@@ -85,6 +85,7 @@ class Msg48Client:
             follow_redirects=False,
         )
         self._owns_client = client is None
+        self._message_types: list[str] | None = None
 
     async def close(self) -> None:
         if self._owns_client:
@@ -111,15 +112,17 @@ class Msg48Client:
         self, uid: str, start_date: str = "", end_date: str = ""
     ) -> tuple[list[ArchiveMessage], bool]:
         base_url = self.settings.msg48_base_url.rstrip("/")
-        types_payload = await self._json(
-            "GET", f"{base_url}/api/message-types",
-            self.settings.max_api_response_bytes,
-        )
-        message_types = [
-            str(item.get("value"))
-            for item in (types_payload or {}).get("messageTypes") or []
-            if isinstance(item, dict) and item.get("value")
-        ]
+        if self._message_types is None:
+            types_payload = await self._json(
+                "GET", f"{base_url}/api/message-types",
+                self.settings.max_api_response_bytes,
+            )
+            self._message_types = [
+                str(item.get("value"))
+                for item in (types_payload or {}).get("messageTypes") or []
+                if isinstance(item, dict) and item.get("value")
+            ]
+        message_types = self._message_types
         query = {
             "query": "", "search_type": "ik_max_phrase", "room_id": "",
             "idol_type": "", "team_filter": "", "msg_types": message_types,

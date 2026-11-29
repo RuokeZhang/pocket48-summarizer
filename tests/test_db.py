@@ -58,6 +58,7 @@ def test_concurrent_database_initialization_is_serialized(tmp_path):
         "031_annual_report_member_avatar.sql",
         "032_member_reports.sql",
         "033_election_analysis.sql",
+        "034_interaction_rankings.sql",
     ]
 
 

@@ -3301,6 +3301,30 @@ code { color: #d4c8ff; }
 .report-tabs { display: flex; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 22px; padding: 6px; border: 1px solid #2b303d; border-radius: 999px; background: rgba(255, 255, 255, .03); }
 .report-tabs a { padding: 8px 18px; border-radius: 999px; color: #c5cad6; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .report-tabs a.is-active { background: #ff5f8f; color: #11141c; }
+.report-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; max-width: 720px; margin: 0 auto 12px; }
+.report-toolbar a, .report-toolbar button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid #343949; border-radius: 999px; background: transparent; color: #c5cad6; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.report-toolbar a:hover, .report-toolbar button:hover { border-color: #ff5f8f; color: #fff; }
+.ranking-boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 16px; }
+.ranking-board ol { margin: 0; padding: 0; list-style: none; }
+.ranking-board li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #2b303d; }
+.ranking-board li:last-child { border-bottom: 0; }
+.ranking-place { flex: 0 0 22px; color: #9299aa; font-weight: 700; text-align: center; }
+.ranking-board li:nth-child(-n+3) .ranking-place { color: #ff8bad; }
+.ranking-member { display: flex; flex: 1 1 auto; align-items: center; gap: 10px; min-width: 0; color: #dfe3ec; font-weight: 600; text-decoration: none; }
+.ranking-member .member-avatar { flex: 0 0 auto; width: 44px; height: 44px; font-size: 16px; }
+.ranking-member small, .ranking-count small { display: block; color: #9299aa; font-size: 12px; font-weight: 400; }
+.ranking-count { flex: 0 0 auto; font-weight: 700; text-align: right; white-space: nowrap; }
+.member-search { width: 100%; margin: 4px 0 0; }
+.member-group { margin: 30px 0 0; }
+.member-group h2 { margin: 0; font-size: 20px; }
+.member-group h2 small { margin-left: 6px; color: #9299aa; font-size: 13px; font-weight: 400; }
+.member-team h3 { margin: 18px 0 12px; color: #9299aa; font-size: 13px; font-weight: 600; letter-spacing: .06em; }
+.member-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 18px 8px; }
+.member-card { display: flex; flex-direction: column; align-items: center; gap: 8px; color: #dfe3ec; font-size: 14px; text-align: center; text-decoration: none; }
+.member-card[hidden] { display: none; }
+.member-avatar { display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; border: 2px solid #343949; border-radius: 50%; background: #161a24; color: #9299aa; font-size: 24px; font-weight: 700; object-fit: cover; transition: border-color .15s, transform .15s; }
+.member-card:hover .member-avatar, .member-card:focus-visible .member-avatar { border-color: #ff5f8f; transform: translateY(-2px); }
+.member-card:focus-visible { outline: none; color: #fff; }
 .report-table-wrap { overflow-x: auto; }
 .report-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .report-table th, .report-table td { padding: 8px 10px; border-bottom: 1px solid #2b303d; text-align: left; white-space: nowrap; }
@@ -3314,3 +3338,14 @@ code { color: #d4c8ff; }
 .report-admin-table a { color: #ff8bad; }
 .report-admin-table td.report-admin-status { white-space: normal; min-width: 180px; }
 .report-admin-status small { display: block; color: #ff8aaa; font-size: 12px; }
+
+@media (max-width: 760px) {
+  /* The header pills scroll inside the header instead of pushing the page wider than the screen. */
+  .account-actions { flex: 1 1 auto; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+  .account-actions::-webkit-scrollbar { display: none; }
+  .account-actions > :first-child { margin-left: auto; }
+  .report-tabs a { padding: 8px 14px; }
+  .report-history { padding: 14px 12px; }
+  .report-table { font-size: 12px; }
+  .report-table th, .report-table td { padding: 6px 4px; white-space: normal; }
+}

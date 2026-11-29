@@ -372,7 +372,7 @@
   const hoursChart = (p, y, report) => {
     const hours = report.hours;
     const total = hours.reduce((a, b) => a + b, 0) || 1;
-    const columnWidth = CW / 24, barWidth = 18, plotHeight = 200;
+    const columnWidth = CW / 24, barWidth = 18, plotHeight = report.plotHeight || 200;
     const maxShare = Math.max(...hours) / total || 1;
     const baseline = y + 48 + plotHeight;
     let peak = 0;
@@ -641,14 +641,20 @@
     text(p, String(report.year), W - PAD, y + 24, 24, C.lightMuted, "right");
     const sceneBottom = scene(p, top + 72);
     const avatarTop = sceneBottom - 84;
-    const height = avatarTop - top + AVATAR + 16 + 32 + 16 + 36 + 24 + 48 + 48 + 24;
+    if (p.draw) {
+      // Fade the scene into the header colour so the avatar does not straddle a hard edge.
+      const fadeTop = avatarTop - 36;
+      const fade = p.ctx.createLinearGradient(0, fadeTop, 0, sceneBottom);
+      fade.addColorStop(0, "rgba(38, 40, 64, 0)");
+      fade.addColorStop(1, C.navy);
+      p.ctx.fillStyle = fade;
+      p.ctx.fillRect(0, fadeTop, W, sceneBottom - fadeTop);
+    }
+    const height = avatarTop - top + AVATAR + 16 + 32 + 16 + 36 + 12 + 36 + 24;
     background(p, sceneBottom, top + height - sceneBottom, C.navy);
     let cursor = avatarFrame(p, p.images && p.images.member, W / 2, avatarTop, report.member_name) + 16;
     text(p, `${report.group_name} ${report.team_name}`.trim(), W / 2, cursor, 24, C.lightMuted, "center");
-    cursor += 36 + 24;
-    const headline = [`${fmt(report.totals.lives)}场直播`, report.totals.room ? `${fmt(report.totals.room)}条房间消息` : ""].filter(Boolean).join(" · ");
-    text(p, headline, W / 2, cursor, 36, C.pink, "center");
-    text(p, `口袋48成员年报 · ${report.year} · 截至${chinaDate(report.data_end)}`, W / 2, cursor + 60, 24, C.lightMuted, "center");
+    text(p, `口袋48成员年报 · ${report.year} · 截至${chinaDate(report.data_end)}`, W / 2, cursor + 36 + 12, 24, C.lightMuted, "center");
     return Math.ceil(top + height);
   };
 
@@ -674,7 +680,8 @@
     const max = Math.max(1, ...values, ...previousValues);
     const columnWidth = CW / months.length;
     const barWidth = Math.max(6, Math.min(16, Math.floor(columnWidth * 0.36)));
-    const plotHeight = 160, baseline = y + 88 + plotHeight;
+    // 116 leaves room for the tallest bar's value label below the legend row.
+    const plotHeight = 160, baseline = y + 116 + plotHeight;
     text(p, label, PAD, y + 4, 24, C.inkMuted);
     rect(p, PAD, y + 48, 16, 16, C.creamLine); text(p, `${previousYear}年`, PAD + 24, y + 42, 24, C.inkMuted);
     rect(p, PAD + 120, y + 48, 16, 16, color); text(p, `${previousYear + 1}年`, PAD + 144, y + 42, 24, C.ink);
@@ -687,8 +694,7 @@
       rect(p, x, baseline - previousHeight, barWidth, previousHeight, C.creamLine);
       rect(p, x + barWidth, baseline - h, barWidth, h, color);
       if (index === peak && values[index]) text(p, `${fmt(values[index])}${unit}`, x + barWidth, baseline - h - 30, 24, C.ink, "center");
-      const monthNumber = Number(month.slice(5));
-      if ([1, 4, 7, 10].includes(monthNumber)) text(p, `${monthNumber}月`, x + barWidth, baseline + 10, 24, C.inkMuted, "center");
+      text(p, `${Number(month.slice(5))}月`, x + barWidth, baseline + 10, 24, C.inkMuted, "center");
     });
     rect(p, PAD, baseline + 2, CW, 2, C.ink);
     return baseline + 56;
@@ -715,38 +721,61 @@
   const rankBars = (p, y, title, rows, dark, numbered = true) => {
     const ink = dark ? C.light : C.ink, muted = dark ? C.lightMuted : C.inkMuted;
     const max = Math.max(1, ...rows.map((row) => row.value));
+    // Bars fill the row up to the widest caption, which sits against the right edge.
+    const barMax = CW - Math.max(0, ...rows.map((row) => measure(p, row.caption, 24))) - 20;
     if (title) { text(p, title, PAD, y, 24, muted); y += 44; }
     rows.forEach((row, index) => {
       const nameLines = wrap(p, numbered ? `${index + 1}. ${row.label}` : row.label, CW, 24);
       nameLines.forEach((line, li) => text(p, line, PAD, y + li * 32, 24, ink));
       y += nameLines.length * 32;
-      rect(p, PAD, y + 6, Math.max(4, Math.round(row.value / max * 300 / 4) * 4), 16, dark ? C.pink : C.accent);
-      text(p, row.caption, PAD + 316, y, 24, muted);
+      rect(p, PAD, y + 6, Math.max(4, Math.round(row.value / max * barMax / 4) * 4), 16, dark ? C.pink : C.accent);
+      text(p, row.caption, W - PAD, y, 24, muted, "right");
       y += 44;
-      if (row.note) {
-        const noteLines = wrap(p, row.note, CW, 18);
-        noteLines.forEach((line, li) => text(p, line, PAD, y + li * 27, 18, dark ? C.pink : C.room));
-        y += noteLines.length * 27 + 20;
-      }
     });
     return y + 8;
+  };
+
+  // Emotions and topics as tightly stacked bands in the poster's own sand tones. The darker
+  // part of a band is its bar, ending in an accent tick, so the name, the figures and the
+  // one-sentence summary all sit inside it.
+  const summaryRows = (p, y, title, rows) => {
+    if (title) { text(p, title, PAD, y, 24, C.inkMuted); y += 44; }
+    rows.forEach((row, index) => {
+      const noteLines = row.note ? wrap(p, row.note, CW - 32, 18) : [];
+      const height = 56 + noteLines.length * 26;
+      // The bar stops short of the figures on the right, so its end never runs through them.
+      const fillWidth = Math.max(8, Math.round(row.fill / 100 * (CW - 248) / 4) * 4);
+      rect(p, PAD, y, CW, height, index % 2 ? "#FBEFD6" : C.creamPanel);
+      rect(p, PAD, y, fillWidth, height, C.creamLine);
+      rect(p, PAD + fillWidth - 4, y, 4, 44, C.accent);
+      text(p, row.label, PAD + 16, y + 10, 24, C.ink);
+      // Two fixed columns, so the figures line up from one band to the next.
+      if (row.beats) text(p, row.beats, W - PAD - 112, y + 14, 18, C.accent, "right");
+      text(p, row.share, W - PAD - 16, y + 14, 18, C.inkMuted, "right");
+      noteLines.forEach((line, li) => text(p, line, PAD + 16, y + 46 + li * 26, 18, C.inkMuted));
+      y += height + 4;
+    });
+    return y + 12;
   };
 
   const percentileRows = (p, y, report) => {
     const t = report.totals, pct = report.percentiles || {};
     const team = `${report.team_name || report.group_name}`;
+    const perDay = (total, digits) => (t.presence_days ? (total / t.presence_days).toFixed(digits) : "0");
     const rows = [
-      ["live_minutes", "直播时长", `${fmt(Math.round(t.live_minutes / 60))}小时`],
-      ["room", "房间消息", `${fmt(t.room)}条`],
-      ["replies", "回复粉丝", `${fmt(t.replies)}次`]
+      ["live_minutes", "直播时长", `${fmt(Math.round(t.live_minutes / 60))}小时`, `日均${perDay(t.live_minutes, 0)}分钟`],
+      ["room", "房间消息", `${fmt(t.room)}条`, `日均${perDay(t.room, 1)}条`],
+      ["replies", "回复粉丝", `${fmt(t.replies)}次`, `日均${perDay(t.replies, 1)}次`]
     ].filter(([key]) => key === "live_minutes" || t.room);
-    rows.forEach(([key, label, value]) => {
+    rows.forEach(([key, label, value, dailyValue]) => {
       const entry = pct[key];
       if (!entry) return;
+      const daily = pct[`${key}_daily`];
       text(p, label, PAD, y, 36, C.light);
-      text(p, value, W - PAD, y, 36, C.pink, "right");
+      text(p, daily ? `${value} · ${dailyValue}` : value, W - PAD, y, 36, C.pink, "right");
       y += 56;
-      [[entry.all, "超过全部成员"], [entry.team_size > 1 ? entry.team : null, `超过${team}成员`]].forEach(([share, caption]) => {
+      [[entry.all, "超过全部成员"], [entry.team_size > 1 ? entry.team : null, `超过${team}成员`],
+        [daily ? daily.all : null, "按日均超过全部成员"]].forEach(([share, caption]) => {
         if (share === null || share === undefined) return;
         text(p, caption, PAD, y, 24, C.lightMuted);
         rect(p, PAD + 260, y + 6, 240, 16, C.navyLine);
@@ -797,60 +826,82 @@
   };
 
   const PARTNER_METRICS = [
-    ["room_from", "来房间留言"], ["room_to", "去TA房间"],
-    ["danmaku_from", "来直播发弹幕"], ["danmaku_to", "去TA直播"], ["mention", "提到TA"]
+    ["room_from", "来房间"], ["room_to", "去TA房间"],
+    ["danmaku_from", "来直播"], ["danmaku_to", "去TA直播"], ["mention", "提到TA"]
   ];
 
   const partnerSection = (p, y, report) => {
     const previousYear = lastYearOf(report).year;
+    const columnWidth = (CW - 48) / PARTNER_METRICS.length;
     report.partners.forEach((partner, index) => {
-      const details = PARTNER_METRICS.filter(([key]) => partner[key]).map(([key, label]) => `${label}${partner[key]}`).join(" · ")
-        + ` · ${previousYear}年同期${partner.last_year_total}次`;
-      const detailLines = wrap(p, details, CW - 48, 24);
-      const h = 72 + detailLines.length * 32;
+      const h = 152;
       const x = PAD + 4, top = y + 20;
       frame(p, x, top, CW - 8, h, C.navyPanel, index < 3 ? C.pink : C.navyLine);
       text(p, `${index + 1}`, x + 20, top + 12, 36, index < 3 ? C.pink : C.lightMuted);
       text(p, partner.name, x + 72, top + 12, 36, C.light);
       text(p, `${partner.group_name} ${partner.team_name}`.trim(), x + 72 + measure(p, partner.name, 36) + 16, top + 22, 24, C.lightMuted);
       text(p, `${fmt(partner.total)}次`, x + CW - 28, top + 12, 36, C.pink, "right");
-      detailLines.forEach((line, li) => text(p, line, x + 20, top + 64 + li * 32, 24, C.lightMuted));
+      text(p, `${previousYear}年同期${fmt(partner.last_year_total)}次`, x + CW - 28, top + 58, 18, C.lightMuted, "right");
+      PARTNER_METRICS.forEach(([key, metricLabel], column) => {
+        const center = Math.round(x + 20 + column * columnWidth + columnWidth / 2);
+        text(p, fmt(partner[key] || 0), center, top + 86, 24, partner[key] ? C.light : C.navyLine, "center");
+        text(p, metricLabel, center, top + 118, 18, C.lightMuted, "center");
+      });
       y = top + h + 8;
     });
     return y + 16;
   };
 
   const INTIMACY_AVATAR = 72;
-  // m = medal, h = its highlight, o = its outline, r = ribbon, s = sparkle.
-  const MEDAL = [
-    "rr.......rr", "rrr.....rrr", ".rrr...rrr.", "..rrr.rrr.s", "...ooooo...", "..ommmmmo..", ".omhhmmmmo.",
-    "omhhmmmmmmo", "omhmmmmmmmo", "ommmmmmmmmo", ".ommmmmmmo.", "s.ommmmmo..", "...ooooo..."
+  const drawAvatar = (p, image, x, y, size, border) => {
+    frame(p, x, y, size, size, C.navy, border);
+    if (p.draw && image) {
+      p.ctx.imageSmoothingEnabled = true;
+      p.ctx.imageSmoothingQuality = "high";
+      p.ctx.drawImage(image, x, y, size, size);
+      p.ctx.imageSmoothingEnabled = false;
+    }
+  };
+  const CROWN = ["g.....g.....g", "gg...ggg...gg", "ggg.ggggg.ggg", "ggggggggggggg", "grggggrggggrg", "ggggggggggggg"];
+  // The top three stand on a podium: second, first, third, like a medal ceremony.
+  const PODIUM = [
+    { column: 1, avatar: 120, drop: 0, block: 80, color: "#FFD166", ink: "#8A5A0B" },
+    { column: 0, avatar: 96, drop: 36, block: 68, color: "#DDE2EC", ink: "#5B6475" },
+    { column: 2, avatar: 96, drop: 56, block: 48, color: "#E3A26F", ink: "#7A4520" }
   ];
-  const MEDAL_COLORS = [
-    { m: "#FFD166", h: "#FFF1B8", o: "#B7791F" }, { m: "#DDE2EC", h: "#FFFFFF", o: "#7C8598" }, { m: "#E3A26F", h: "#F6CFA8", o: "#8E5226" }
-  ];
-  const medal = (p, x, y, place) => {
-    const colors = { ...MEDAL_COLORS[place], r: C.pink, s: C.light };
-    MEDAL.forEach((row, ry) => Array.from(row).forEach((char, rx) => {
-      if (char !== ".") rect(p, x + rx * 4, y + ry * 4, 4, 4, colors[char]);
-    }));
-    text(p, String(place + 1), x + 22, y + 22, 24, colors.o, "center");
+  const intimacyPodium = (p, y, report) => {
+    const top = y + 60;
+    const columnWidth = CW / 3;
+    report.intimacy.slice(0, 3).forEach((partner, place) => {
+      const spot = PODIUM[place];
+      const center = Math.round(PAD + spot.column * columnWidth + columnWidth / 2);
+      const avatarY = top + spot.drop, avatarX = center - spot.avatar / 2;
+      drawAvatar(p, p.images && p.images.partners && p.images.partners[place], avatarX, avatarY, spot.avatar, spot.color);
+      if (place === 0) {
+        CROWN.forEach((row, ry) => Array.from(row).forEach((char, rx) => {
+          if (char !== ".") rect(p, center - 26 + rx * 4, avatarY - 36 + ry * 4, 4, 4, char === "r" ? C.accent : spot.color);
+        }));
+      }
+      const nameY = avatarY + spot.avatar + 14;
+      text(p, partner.name, center, nameY, 24, C.light, "center");
+      text(p, `${partner.share.toFixed(1)}%`, center, nameY + 34, 36, C.pink, "center");
+      text(p, `互动${fmt(partner.count)}次`, center, nameY + 80, 18, C.lightMuted, "center");
+      const blockY = nameY + 112;
+      rect(p, center - 96, blockY, 192, spot.block, spot.color);
+      rect(p, center - 96, blockY, 192, 4, C.light);
+      text(p, String(place + 1), center, blockY + (spot.block - 36) / 2 + 2, 36, spot.ink, "center");
+    });
+    return top + PODIUM[0].avatar + 14 + 112 + PODIUM[0].block;
   };
   const intimacySection = (p, y, report) => {
-    report.intimacy.forEach((partner, index) => {
+    y = intimacyPodium(p, y, report);
+    report.intimacy.slice(3).forEach((partner, offset) => {
+      const index = offset + 3;
       const x = PAD + 4, top = y + 20, h = INTIMACY_AVATAR + 32;
-      frame(p, x, top, CW - 8, h, C.navyPanel, index < 3 ? C.pink : C.navyLine);
-      if (index < 3) medal(p, x + 10, top + 26, index);
-      else text(p, `${index + 1}`, x + 20, top + 30, 36, C.lightMuted);
-      const avatarX = x + 64, avatarY = top + 16;
-      frame(p, avatarX, avatarY, INTIMACY_AVATAR, INTIMACY_AVATAR, C.navy, C.navyLine);
-      const image = p.images && p.images.partners && p.images.partners[index];
-      if (p.draw && image) {
-        p.ctx.imageSmoothingEnabled = true;
-        p.ctx.imageSmoothingQuality = "high";
-        p.ctx.drawImage(image, avatarX, avatarY, INTIMACY_AVATAR, INTIMACY_AVATAR);
-        p.ctx.imageSmoothingEnabled = false;
-      }
+      frame(p, x, top, CW - 8, h, C.navyPanel, C.navyLine);
+      text(p, `${index + 1}`, x + 20, top + 30, 36, C.lightMuted);
+      const avatarX = x + 64;
+      drawAvatar(p, p.images && p.images.partners && p.images.partners[index], avatarX, top + 16, INTIMACY_AVATAR, C.navyLine);
       const textX = avatarX + INTIMACY_AVATAR + 20;
       text(p, partner.name, textX, top + 14, 36, C.light);
       text(p, `${partner.group_name} ${partner.team_name}`.trim(), textX + measure(p, partner.name, 36) + 16, top + 24, 24, C.lightMuted);
@@ -924,7 +975,8 @@
     if (report.percentiles) {
       section(true, (q, sy, label) => {
         const yy = chapter(q, sy, true, label, "RANKING", `${name}在全团排第几？`, "",
-          `和全部在团成员、以及${report.team_name || report.group_name}的成员比较${report.year}年的数据。“超过X%”指数值比她低的成员占比。`);
+          `和全部在团成员、以及${report.team_name || report.group_name}的成员比较${report.year}年的数据。“超过X%”指数值比她低的成员占比。`
+            + "日均按她今年第一次到最后一次有直播或房间消息之间的天数算，新加入或中途回归的成员不吃亏。");
         return percentileRows(q, yy + 32, report);
       });
     }
@@ -940,6 +992,22 @@
       return monthBars(q, yy, months, report.monthly.map((m) => Math.round(m.live_minutes / 60)),
         months.map((m) => Math.round((previousMonthly(m).live_minutes || 0) / 60)), "每月直播时长（小时）", C.danmaku, "h", ly);
     });
+    if (report.events && report.events.length) {
+      section(true, (q, sy, label) => {
+        let yy = chapter(q, sy, true, label, "TIMELINE", `${name}的${report.year}大事记`, "",
+          "大模型根据房间消息和已有的直播总结整理，每个月挑两三件事，可能有遗漏或偏差。") + 28;
+        report.events.forEach((event) => {
+          const lines = wrap(q, event.text, CW - 100, 24);
+          const rowHeight = lines.length * 34 + 18;
+          rect(q, PAD + 76, yy, 4, rowHeight, C.navyLine);
+          rect(q, PAD + 72, yy + 8, 12, 12, C.pink);
+          text(q, `${Number(event.month.slice(5))}月`, PAD + 60, yy, 24, C.pink, "right");
+          lines.forEach((line, li) => text(q, line, PAD + 100, yy + li * 34, 24, C.light));
+          yy += rowHeight;
+        });
+        return yy;
+      });
+    }
     const moods = report.moods;
     if (moods && moods.sessions) {
       section(false, (q, sy, label) => {
@@ -956,12 +1024,12 @@
         const emotions = [...moods.emotions];
         const emotionsCompared = emotions.every((emotion) => emotion.beats !== null && emotion.beats !== undefined);
         if (emotionsCompared) emotions.sort((a, b) => b.beats - a.beats || b.count - a.count);
-        const emotionShare = (emotion) => `占${(emotion.count / moods.sessions * 100).toFixed(1)}%`;
-        return rankBars(q, yy, emotionsCompared ? `她的状态（和${moods.members_compared}位成员比，按超过多少人排序）` : "最常见的状态",
+        const emotionShare = (emotion) => emotion.count / moods.sessions * 100;
+        return summaryRows(q, yy, emotionsCompared ? `她的状态（和${moods.members_compared}位成员比，按超过多少人排序）` : "最常见的状态",
           emotions.map((emotion) => ({
-            label: emotion.name, value: emotionsCompared ? emotion.beats : emotion.count,
-            caption: emotionsCompared ? `超过${emotion.beats}%的成员 · ${emotionShare(emotion)}` : emotionShare(emotion)
-          })), false, false);
+            label: emotion.name, fill: emotionsCompared ? emotion.beats : emotionShare(emotion), note: emotion.summary,
+            beats: emotionsCompared ? `超过${emotion.beats}%的成员` : "", share: `占${emotionShare(emotion).toFixed(1)}%`
+          })));
       });
       const topics = moods.topics.filter((topic) => topic.name !== "其他");
       const compared = topics.every((topic) => topic.beats !== null && topic.beats !== undefined);
@@ -971,10 +1039,10 @@
           compared && topics.length ? `“${topics[0].name}”聊得比${topics[0].beats}%的成员多` : "",
           "大模型给每段消息标出聊到的话题，“占”是这个话题在她全部话题里的比例，每个话题下面是大模型总结的内容。"
             + (compared ? `按“超过多少成员”排序：在有话题数据的${moods.members_compared}位成员里，这个比例比她低的其他成员有多少。` : ""));
-        return rankBars(q, yy + 24, "", topics.map((topic) => ({
-          label: topic.name, value: compared ? topic.beats : topic.share, note: topic.summary,
-          caption: compared ? `超过${topic.beats}%的成员 · 占${topic.share.toFixed(1)}%` : `占${topic.share.toFixed(1)}%`
-        })), false, false);
+        return summaryRows(q, yy + 24, "", topics.map((topic) => ({
+          label: topic.name, fill: compared ? topic.beats : topic.share, note: topic.summary,
+          beats: compared ? `超过${topic.beats}%的成员` : "", share: `占${topic.share.toFixed(1)}%`
+        })));
       });
     }
     if (report.longest_live || report.top_lives.length) {
@@ -998,8 +1066,9 @@
       section(true, (q, sy, label) => {
         let peakHour = 0;
         report.start_hours.forEach((value, hour) => { if (value > report.start_hours[peakHour]) peakHour = hour; });
-        const yy = chapter(q, sy, true, label, "ON AIR", "几点开播？", `最常在${peakHour}点开播`, "按北京时间统计开播时刻。");
-        return hoursChart(q, yy + 24, { hours: report.start_hours });
+        const yy = chapter(q, sy, true, label, "ON AIR", "几点开播？", report.average_start ? `平均${report.average_start}开播` : "",
+          `最常在${peakHour}点那一小时开播，按北京时间统计。`);
+        return hoursChart(q, yy, { hours: report.start_hours, plotHeight: 96 });
       });
     }
     if (report.top_fans.length || report.room_top_fans.length || report.replied.length) {
@@ -1015,8 +1084,8 @@
       section(true, (q, sy, label) => {
         let peakHour = 0;
         report.room_hours.forEach((value, hour) => { if (value > report.room_hours[peakHour]) peakHour = hour; });
-        const yy = chapter(q, sy, true, label, "TIME OF DAY", "她几点在房间说话？", `最常在${peakHour}点`, "按北京时间统计房间消息。");
-        return hoursChart(q, yy + 24, { hours: report.room_hours });
+        const yy = chapter(q, sy, true, label, "TIME OF DAY", "她几点在房间说话？", "", `最常在${peakHour}点，按北京时间统计房间消息。`);
+        return hoursChart(q, yy, { hours: report.room_hours, plotHeight: 96 });
       });
     }
     const phrases = report.phrases.items;
@@ -1049,24 +1118,30 @@
         let yy = chapter(q, sy, false, label, "ELECTION", `${name}收到的总选积分`, `${fmt(gifts.score_total)}分`,
           `直播里${fmt(gifts.live_score)}分，房间里${fmt(gifts.room_score)}分。总选积分礼物单独计算，不算进鸡腿。`
             + `直播回放从${gifts.gifts_listed_since ? chinaDate(gifts.gifts_listed_since) : "2026年5月"}起才记录礼物，所以直播积分只算这之后的，积分不做同比。`);
-        if (gifts.score_gifts.length) yy = rankBars(q, yy + 24, "积分礼物", gifts.score_gifts.map((gift) => ({ label: gift.name, value: gift.score, caption: `×${fmt(gift.count)} · ${fmt(gift.score)}分` })), false, false);
-        if (gifts.score_fans.length) yy = rankBars(q, yy + 12, "送积分最多的粉丝", gifts.score_fans.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}分` })), false);
+        if (gifts.score_fans.length) yy = rankBars(q, yy + 24, "送积分最多的粉丝", gifts.score_fans.map((fan) => ({ label: fan.name, value: fan.count, caption: `${fmt(fan.count)}分` })), false);
         return yy;
       });
     }
     if (report.partners.length) {
       section(true, (q, sy, label) => {
-        const yy = chapter(q, sy, true, label, "PARTNERS", `和${name}互动最多的成员`, `第一名：${report.partners[0].name}`,
-          `把房间留言、直播弹幕和${name}在房间里提到TA的次数加在一起排名。“来”是TA找${name}，“去”是${name}找TA。`);
+        const yy = chapter(q, sy, true, label, "PARTNERS", `和${name}互动最多的成员`, "", "");
         return partnerSection(q, yy, report);
       });
     }
     if (report.intimacy && report.intimacy.length) {
       section(true, (q, sy, label) => {
-        const yy = chapter(q, sy, true, label, "INTIMACY", `${name}的亲密度排名`, `第一名：${report.intimacy[0].name}`,
+        let yy = chapter(q, sy, true, label, "INTIMACY", `${name}的亲密度排名`, `第一名：${report.intimacy[0].name}`,
           `只看次数，爱串门的成员会排在每个人的榜首。亲密度看的是：TA和所有成员的互动里，有百分之多少是和${name}的。`
             + "互动指互相去对方房间留言、去对方直播发弹幕，次数太少的不参与排名。");
-        return intimacySection(q, yy, report);
+        yy = intimacySection(q, yy, report);
+        const teams = report.team_intimacy || [];
+        if (!teams.length) return yy;
+        text(q, "和哪个队最亲？", PAD, yy + 8, 36, C.light);
+        yy = para(q, `同样的算法换成队伍：这个队的成员和所有人的互动里，有百分之多少是和${name}的。`, PAD, yy + 60, CW, 18, C.lightMuted, 27);
+        return rankBars(q, yy + 20, "", teams.map((team) => ({
+          label: `${team.group_name} ${team.team_name}`.trim() + (team.own ? "（自己队）" : ""),
+          value: team.share, caption: `${team.share.toFixed(1)}% · 互动${fmt(team.count)}次`
+        })), true);
       });
     }
     if (dark === false) y = divider(p, y, C.cream, C.navy);
@@ -1417,10 +1492,16 @@
 
   const memberPage = document.querySelector("#member-report");
   if (memberPage) {
-    const showMemberReport = async () => {
-      showStatus("正在读取报告……");
+    const showMemberReport = async (attempt = 1) => {
+      if (attempt === 1) showStatus("正在读取报告……");
       try {
         const response = await fetch(`/api/member-reports/${memberPage.dataset.memberId}`, { headers: { Accept: "application/json" } });
+        // 503 means the server is at its connection limit: wait in line instead of failing.
+        if (response.status === 503 && attempt < 30) {
+          showStatus("现在访问的人比较多，正在排队，马上就好……");
+          setTimeout(() => showMemberReport(attempt + 1), 2000);
+          return;
+        }
         const report = await response.json();
         if (!response.ok) { showStatus(errorMessage(report, "这位成员的年报还没有生成"), true); return; }
         currentReport = report;
@@ -1435,18 +1516,19 @@
   }
 
   const memberReportSearch = document.querySelector("#member-report-search");
-  const memberReportSelect = document.querySelector("#member-report-select");
-  if (memberReportSelect) {
-    const options = Array.from(memberReportSelect.options).map((option) => ({
-      value: option.value, label: option.textContent.trim(), search: option.dataset.search || ""
-    }));
-    memberReportSearch?.addEventListener("input", () => {
+  if (memberReportSearch) {
+    const memberCards = Array.from(document.querySelectorAll(".member-card"));
+    const firstMatch = () => memberCards.find((card) => !card.hidden);
+    memberReportSearch.addEventListener("input", () => {
       const terms = memberReportSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = options.filter((option) => terms.every((term) => option.search.includes(term)));
-      memberReportSelect.replaceChildren(...matches.map((option) => new Option(option.label, option.value)));
+      memberCards.forEach((card) => { card.hidden = !terms.every((term) => card.dataset.search.includes(term)); });
+      document.querySelectorAll(".member-team, .member-group").forEach((block) => {
+        block.hidden = !block.querySelector(".member-card:not([hidden])");
+      });
+      document.querySelector("#member-report-empty").hidden = Boolean(firstMatch());
     });
-    document.querySelector("#member-report-open")?.addEventListener("click", () => {
-      if (memberReportSelect.value) window.location.href = `/report/member/${memberReportSelect.value}`;
+    memberReportSearch.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && firstMatch()) window.location.href = firstMatch().href;
     });
   }
 

@@ -157,6 +157,14 @@ def test_extract_catchphrases_surfaces_personal_phrases():
     assert result["year_totals"] == {"2026": 20}
 
 
+def test_extract_catchphrases_skips_plain_numbers():
+    fan_texts = ["十六号见", "十六号的票", "今晚十六强", "冲十六", "十六十六", "好家伙真行", "好家伙又来", "好家伙绝了",
+                 "好家伙可以", "好家伙哦"] * 3
+    result = extract_catchphrases({2026: fan_texts}, ["今天天气不错"] * 200, "蒋舒婷")
+    phrases = [item["phrase"] for item in result["items"]]
+    assert "好家伙" in phrases and not any(set(phrase) <= set("十六") for phrase in phrases)
+
+
 def test_extract_catchphrases_ignores_sticker_codes():
     # "[拥抱]" is a room sticker, common in messages but absent from danmaku, so
     # without stripping it would score as a fake catchphrase. The word inside the

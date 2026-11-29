@@ -2,7 +2,8 @@
 
 Reads data/member-archive.sqlite3, writes data/research/<member>_<model>.jsonl,
 then stores the labels in the archive as kind "moods", and a one-sentence summary
-of each topic as kind "topic_summaries", for the member report.
+of each topic, each emotion and each month as kinds "topic_summaries",
+"emotion_summaries" and "monthly_events", for the member report.
 Needs OPENAI_API_KEY in the environment; set OPENAI_BASE_URL to use another
 OpenAI-compatible endpoint. Safe to rerun: sessions already in the output file
 are skipped.
@@ -24,7 +25,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from pocket48_summarizer.config import Settings
-from pocket48_summarizer.member_report import REPORT_YEAR, archive_database, store_archive
+from pocket48_summarizer.db import Database
+from pocket48_summarizer.member_report import REPORT_YEAR, archive_database, load_archive, store_archive
 
 ARCHIVE_PATH = Path("data/member-archive.sqlite3")
 OUTPUT_DIR = Path("data/research")
@@ -35,6 +37,11 @@ MAX_ATTEMPTS = 4
 MIN_TOPIC_SESSIONS = 5
 MAX_TOPIC_SESSIONS = 300
 MAX_TOPIC_SUMMARY_CHARS = 60
+MAX_MONTH_LIVES = 12
+MAX_MONTHLY_EVENTS_CHARS = 100
+MIN_EVENT_LINE_CHARS = 5
+MAX_CATCHPHRASE_LINES = 800
+MIN_CATCHPHRASE_LINES = 30
 
 EMOTIONS = ["开心", "兴奋", "调皮", "平静", "感动", "疲惫", "低落", "焦虑", "烦躁"]
 TOPICS = [
@@ -57,10 +64,21 @@ SYSTEM_PROMPT = f"""你在分析一位女子偶像团体成员在粉丝房间里
 
 只输出 JSON：{{"sessions": [{{"id": <输入里的 id>, "emotion": "...", "valence": 0, "topics": ["..."], "summary": "..."}}]}}，每个输入会话恰好对应一项。"""
 
-TOPIC_SUMMARY_PROMPT = """下面是一位女子偶像团体成员今年在粉丝房间里聊到“{topic}”时的若干段消息的概括，一行一段，按时间排列。
-用一句话总结她在这个话题下主要聊了什么：直接列出最常出现的具体内容，例如“点外卖、喝奶茶、煮麻辣烫，也担心长胖”。
-不超过 40 个字，不写主语，不要用“反复”“经常”“频繁”这类词开头，结尾不加句号，不要编造没有出现的内容。
+SUMMARY_RULES = """不超过 40 个字，不写主语，不要用“反复”“经常”“频繁”这类词开头，结尾不加句号，不要编造没有出现的内容。
 只输出 JSON：{{"summary": "..."}}"""
+# One prompt per archive kind; {name} is the topic or the emotion.
+SUMMARY_PROMPTS = {
+    "topic_summaries": """下面是一位女子偶像团体成员今年在粉丝房间里聊到“{name}”时的若干段消息的概括，一行一段，按时间排列。
+用一句话总结她在这个话题下主要聊了什么：直接列出最常出现的具体内容，例如“点外卖、喝奶茶、煮麻辣烫，也担心长胖”。
+""" + SUMMARY_RULES,
+    "emotion_summaries": """下面是一位女子偶像团体成员今年在粉丝房间里状态是“{name}”时的若干段消息的概括，一行一段，按时间排列。
+用一句话总结这一年她主要因为哪些事处在这种状态：直接列出最常出现的具体事情，例如“排练到深夜、赶早班机、连续直播后嗓子哑”。
+""" + SUMMARY_RULES,
+    "monthly_events": """下面是一位女子偶像团体成员 {name} 这个月的记录：先是她在粉丝房间里的发言，按时间排列，可能是逐段概括，也可能是抽样的原话；以“【直播】”开头的行是她这个月直播的内容概述。
+挑出这个月最值得记住的两三件具体的事，例如某场公演或生日会、总选、出差旅行、生病、学新舞、拿到的成绩，写成一句话。
+不超过 60 个字，不写主语，不写吃饭睡觉这类日常琐事，结尾不加句号，不要编造没有出现的内容。
+只输出 JSON：{{"summary": "..."}}""",
+}
 
 
 def load_member_rows(member_name: str) -> tuple[str, list[list]]:
@@ -169,35 +187,109 @@ def label_batch(client: httpx.Client, model: str, sampling: dict, batch: list[di
     return (reply["sessions"] if reply else []), token_usage
 
 
-def validate_topic_summary(reply: dict) -> None:
-    if not isinstance(reply["summary"], str) or not 0 < len(reply["summary"]) <= MAX_TOPIC_SUMMARY_CHARS:
-        raise ValueError(f"bad topic summary {reply['summary']!r}")
+def validate_summary(reply: dict, max_chars: int = MAX_TOPIC_SUMMARY_CHARS) -> None:
+    if not isinstance(reply["summary"], str) or not 0 < len(reply["summary"]) <= max_chars:
+        raise ValueError(f"bad summary {reply['summary']!r}")
 
 
-def summarize_topics(client: httpx.Client, model: str, sampling: dict, labels: list[dict],
-                     concurrency: int) -> tuple[dict[str, str], Counter]:
-    """What the member talked about under each topic in REPORT_YEAR, from the session summaries."""
-    summaries_by_topic = defaultdict(list)
+def live_overviews_by_month(member_pocket_id: str) -> dict[str, list[str]]:
+    """Overviews of this member's REPORT_YEAR lives that the site has transcribed and summarized."""
+    settings = Settings()
+    with Database(settings.database_path).connect() as connection:
+        rows = connection.execute(
+            "SELECT replay_started_at, title, summary_json FROM jobs "
+            "WHERE member_id = ? AND status = 'completed' AND summary_json IS NOT NULL ORDER BY replay_started_at",
+            (member_pocket_id,),
+        ).fetchall()
+    overviews = defaultdict(list)
+    for row in rows:
+        started = datetime.fromisoformat(row["replay_started_at"]).astimezone(SHANGHAI)
+        overview = json.loads(row["summary_json"]).get("overview")
+        if started.year == REPORT_YEAR and overview:
+            overviews[started.strftime("%Y-%m")].append(f"【直播】{row['title'] or ''}：{overview}")
+    return overviews
+
+
+def session_summaries_by_name(labels: list[dict]) -> dict[str, dict[str, list[str]]]:
+    """REPORT_YEAR's session summaries, grouped by topic, by emotion and by month, keyed by archive kind."""
+    groups = {"topic_summaries": defaultdict(list), "emotion_summaries": defaultdict(list),
+              "monthly_events": defaultdict(list)}
     for label in sorted(labels, key=lambda label: label["id"]):
-        if datetime.fromtimestamp(label["id"] / 1000, SHANGHAI).year == REPORT_YEAR:
-            for topic in label["topics"]:
-                summaries_by_topic[topic].append(label["summary"])
-    topics = [topic for topic in TOPICS if topic != "其他" and len(summaries_by_topic[topic]) >= MIN_TOPIC_SESSIONS]
+        started = datetime.fromtimestamp(label["id"] / 1000, SHANGHAI)
+        if started.year != REPORT_YEAR:
+            continue
+        groups["monthly_events"][started.strftime("%Y-%m")].append(label["summary"])
+        groups["emotion_summaries"][label["emotion"]].append(label["summary"])
+        for topic in label["topics"]:
+            if topic != "其他":
+                groups["topic_summaries"][topic].append(label["summary"])
+    return groups
 
-    def summarize(topic: str) -> tuple[dict | None, Counter]:
-        session_summaries = summaries_by_topic[topic]
+
+CATCHPHRASE_PROMPT = """下面是一位女子偶像团体成员今年在粉丝房间里发的消息（抽样），一行一条。
+找出她的口头禅：她反复使用、带有个人特色的短语或词，比如独特的语气词、自创的说法、对人的称呼、常挂在嘴边的感叹。
+必须是消息里原样出现过的连续文字，2 到 8 个字；不要“哈哈”“谢谢”“晚安”“早安”这类人人都说的话，不要她自己的名字。
+给出 8 到 15 个，按常用程度从高到低排列。只输出 JSON：{"phrases": ["...", "..."]}"""
+
+
+def validate_catchphrases(reply: dict) -> None:
+    phrases = reply["phrases"]
+    if not isinstance(phrases, list) or len(phrases) < 3:
+        raise ValueError(f"bad catchphrases {phrases!r}")
+    if any(not isinstance(phrase, str) or not 2 <= len(phrase) <= 8 for phrase in phrases):
+        raise ValueError(f"bad catchphrase in {phrases!r}")
+
+
+def catchphrase_candidates(client: httpx.Client, model: str, sampling: dict,
+                           member_rows: list[list]) -> tuple[list[str], Counter]:
+    """Phrases a model reads as her catchphrases; the member report counts and filters them."""
+    lines = [content for timestamp_ms, _, _, message_type, content in member_rows
+             if message_type == "TEXT" and len(content) >= 2
+             and datetime.fromtimestamp(timestamp_ms / 1000, SHANGHAI).year == REPORT_YEAR]
+    if len(lines) < MIN_CATCHPHRASE_LINES:
+        return [], Counter()
+    sampled = lines[:: max(1, len(lines) // MAX_CATCHPHRASE_LINES)]
+    reply, token_usage = chat_json(client, model, sampling, CATCHPHRASE_PROMPT, "\n".join(sampled),
+                                   validate_catchphrases, "catchphrases")
+    return (reply["phrases"] if reply else []), token_usage
+
+
+def room_lines_by_month(member_rows: list[list]) -> dict[str, list[str]]:
+    """REPORT_YEAR's own text messages by month, for members whose sessions were never labeled."""
+    lines_by_month = defaultdict(list)
+    for timestamp_ms, _, _, message_type, content in member_rows:
+        started = datetime.fromtimestamp(timestamp_ms / 1000, SHANGHAI)
+        line = render_message(message_type, content)
+        if (started.year == REPORT_YEAR and line and message_type not in MEDIA_MARKERS
+                and len(line) >= MIN_EVENT_LINE_CHARS):
+            lines_by_month[started.strftime("%Y-%m")].append(line)
+    return lines_by_month
+
+
+def summarize_groups(client: httpx.Client, model: str, sampling: dict, prompt: str,
+                     summaries_by_name: dict[str, list[str]], concurrency: int,
+                     extra_lines_by_name: dict[str, list[str]] | None = None,
+                     max_chars: int = MAX_TOPIC_SUMMARY_CHARS) -> tuple[dict[str, str], Counter]:
+    """One sentence per topic, emotion or month, written from that group's session summaries.
+    extra_lines_by_name are always sent in full, after the sampled summaries."""
+    names = [name for name, session_summaries in summaries_by_name.items()
+             if len(session_summaries) >= MIN_TOPIC_SESSIONS]
+
+    def summarize(name: str) -> tuple[dict | None, Counter]:
+        session_summaries = summaries_by_name[name]
         sampled = session_summaries[:: max(1, len(session_summaries) // MAX_TOPIC_SESSIONS)]
-        return chat_json(client, model, sampling, TOPIC_SUMMARY_PROMPT.format(topic=topic), "\n".join(sampled),
-                         validate_topic_summary, f"topic {topic}")
+        lines = sampled + (extra_lines_by_name or {}).get(name, [])
+        return chat_json(client, model, sampling, prompt.format(name=name), "\n".join(lines),
+                         lambda reply: validate_summary(reply, max_chars), f"summary {name}")
 
     token_usage = Counter()
-    topic_summaries = {}
+    summaries = {}
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        for topic, (reply, usage) in zip(topics, executor.map(summarize, topics), strict=True):
+        for name, (reply, usage) in zip(names, executor.map(summarize, names), strict=True):
             token_usage.update(usage)
             if reply:
-                topic_summaries[topic] = reply["summary"]
-    return topic_summaries, token_usage
+                summaries[name] = reply["summary"]
+    return summaries, token_usage
 
 
 def main() -> None:
@@ -208,6 +300,8 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=10, help="sessions per request")
     parser.add_argument("--temperature", type=float, help="omit for models that only accept their default")
+    parser.add_argument("--skip-moods", action="store_true",
+                        help="skip mood labeling; write only what needs no labels (monthly events, catchphrases)")
     arguments = parser.parse_args()
 
     member_pocket_id, member_rows = load_member_rows(arguments.member_name)
@@ -234,6 +328,21 @@ def main() -> None:
         timeout=180,
     )
     sampling = {} if arguments.temperature is None else {"temperature": arguments.temperature}
+    live_overviews = {month: lines[:MAX_MONTH_LIVES]
+                      for month, lines in live_overviews_by_month(member_pocket_id).items()}
+    archive = archive_database(Settings())
+    if load_archive(archive, member_pocket_id, "catchphrase_candidates") is None:
+        candidates, token_usage = catchphrase_candidates(client, arguments.model, sampling, member_rows)
+        store_archive(archive, member_pocket_id, "catchphrase_candidates", candidates)
+        print(f"stored {len(candidates)} catchphrase_candidates. tokens: {dict(token_usage)}")
+    if arguments.skip_moods:
+        if load_archive(archive, member_pocket_id, "monthly_events") is None:
+            summaries, token_usage = summarize_groups(
+                client, arguments.model, sampling, SUMMARY_PROMPTS["monthly_events"], room_lines_by_month(member_rows),
+                arguments.concurrency, live_overviews, MAX_MONTHLY_EVENTS_CHARS)
+            store_archive(archive, member_pocket_id, "monthly_events", summaries)
+            print(f"stored {len(summaries)} monthly_events from room messages. tokens: {dict(token_usage)}")
+        return
     write_lock = threading.Lock()
     total_token_usage = Counter()
     failed_batches = 0
@@ -262,9 +371,17 @@ def main() -> None:
             sorted([label["id"], label["emotion"], label["valence"], label["topics"]] for label in labels),
         )
         print(f"stored {len(labels)} of {len(sessions)} sessions as moods for {member_pocket_id}")
-        topic_summaries, token_usage = summarize_topics(client, arguments.model, sampling, labels, arguments.concurrency)
-        store_archive(archive_database(Settings()), member_pocket_id, "topic_summaries", topic_summaries)
-        print(f"stored {len(topic_summaries)} topic summaries. tokens: {dict(token_usage)}")
+        # Summaries are rewritten only when the labels changed or a kind is still missing.
+        for archive_kind, summaries_by_name in session_summaries_by_name(labels).items():
+            if not pending_sessions and load_archive(archive_database(Settings()), member_pocket_id, archive_kind) is not None:
+                continue
+            monthly = archive_kind == "monthly_events"
+            summaries, token_usage = summarize_groups(
+                client, arguments.model, sampling, SUMMARY_PROMPTS[archive_kind], summaries_by_name, arguments.concurrency,
+                live_overviews if monthly else None,
+                MAX_MONTHLY_EVENTS_CHARS if monthly else MAX_TOPIC_SUMMARY_CHARS)
+            store_archive(archive_database(Settings()), member_pocket_id, archive_kind, summaries)
+            print(f"stored {len(summaries)} {archive_kind}. tokens: {dict(token_usage)}")
 
 
 if __name__ == "__main__":

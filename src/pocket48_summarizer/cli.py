@@ -12,6 +12,7 @@ def main() -> None:
         create_app(settings),
         host=settings.app_host,
         port=settings.app_port,
+        limit_concurrency=settings.web_concurrency_limit,
         log_level="info",
     )
 

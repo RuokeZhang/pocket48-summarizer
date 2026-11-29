@@ -1,3 +1,4 @@
+import base64
 import json
 from collections import Counter
 from datetime import date, datetime
@@ -13,12 +14,15 @@ from pocket48_summarizer.member_report import (
     add_mood_percentiles,
     add_mood_scores,
     add_percentiles,
+    average_time_of_day,
     build_member_report,
     duration_seconds,
+    interaction_rankings,
     live_aggregate,
     member_danmaku_visits,
     month_windows,
     same_day_last_year,
+    score_catchphrases,
 )
 from pocket48_summarizer.services import ApplicationServices
 
@@ -36,6 +40,9 @@ def test_helpers():
     assert duration_seconds("02:24:43") == 8683
     assert duration_seconds("") == 0
     assert same_day_last_year(date(2028, 2, 29)) == date(2027, 2, 28)
+    assert average_time_of_day([23 * 60, 60]) == "00:00"
+    assert average_time_of_day([20 * 60, 23 * 60]) == "21:30"
+    assert average_time_of_day([]) is None
     assert month_windows(date(2025, 11, 1), date(2026, 1, 5)) == [
         ("2025-11-01", "2025-11-30"), ("2025-12-01", "2025-12-31"), ("2026-01-01", "2026-01-31"),
     ]
@@ -106,11 +113,15 @@ def test_build_member_report_compares_with_the_same_days_last_year():
         moods=[[ms(2026, 4, 18, 1), "开心", 1, ["日常生活"]]] * 4 + [[ms(2026, 4, 19, 1), "疲惫", -1, ["排练工作"]]]
         + [[ms(2026, 5, 1, 1), "平静", 0, ["饮食"]], [ms(2025, 4, 21, 1), "开心", 2, ["饮食"]]],
         topic_summaries={"日常生活": "睡觉犯困、点外卖"},
+        emotion_summaries={"疲惫": "排练到深夜"},
+        monthly_events={"2026-04": "生日公演", "2025-04": "去年的事"},
     )
     totals, last = report["totals"], report["last_year"]
     assert (totals["lives"], totals["radio_lives"], totals["live_minutes"]) == (2, 1, 150)
     assert (totals["danmaku"], totals["fans"], totals["room"], totals["replies"]) == (9, 2, 3, 1)
     assert (totals["room_fans"], totals["room_fan_messages"], totals["voice_minutes"]) == (2, 9, 2)
+    # First activity on 2026-04-17 (a live), last on 2026-05-02.
+    assert totals["presence_days"] == 16
     assert (last["totals"]["lives"], last["totals"]["room"], last["totals"]["room_fans"]) == (1, 1, 1)
     assert report["longest_live"]["title"] == "我来啦" and report["longest_live"]["topics"] == ["真心话", "公演"]
     assert last["longest_live"]["minutes"] == 60
@@ -125,7 +136,10 @@ def test_build_member_report_compares_with_the_same_days_last_year():
     assert [(row["name"], row["total"], row["last_year_total"]) for row in report["partners"]] == [
         ("禹佳蔚", 5, 0), ("陈琳", 3, 5)]
     moods = report["moods"]
-    assert moods["sessions"] == 6 and moods["emotions"][0] == {"name": "开心", "count": 4, "share": 66.7}
+    assert moods["sessions"] == 6 and moods["emotions"][0] == {"name": "开心", "count": 4, "share": 66.7, "summary": ""}
+    assert [emotion["summary"] for emotion in moods["emotions"] if emotion["name"] == "疲惫"] == ["排练到深夜"]
+    assert report["events"] == [{"month": "2026-04", "text": "生日公演"}]
+    assert report["average_start"] == "21:30"
     assert moods["monthly"][3] == {"month": "2026-04", "sessions": 5, "mean": 0.6, "good_share": 80}
     assert moods["monthly"][4] == {"month": "2026-05", "sessions": 1, "mean": None, "good_share": None}
     assert (moods["mean"], last["moods"]["mean"]) == (0.5, None)
@@ -151,6 +165,38 @@ def test_add_percentiles_against_everyone_and_the_team():
     add_percentiles([*reports, missing_room])
     assert reports[0]["percentiles"]["room"]["all"] == 66
     assert reports[0]["percentiles"]["live_minutes"]["all"] == 50
+    # 武博涵 is left out of everyone's comparisons.
+    add_percentiles([*reports, report("武博涵", "X", 9000)])
+    assert reports[0]["percentiles"]["live_minutes"] == {"all": 66, "team": 100, "team_size": 2}
+    # Per day, a newcomer with 100 minutes in 10 days is ahead of a member with 300 in 300.
+    newcomer, veteran = report("新人", "X", 100), report("老人", "X", 300)
+    newcomer["totals"]["presence_days"], veteran["totals"]["presence_days"] = 10, 300
+    add_percentiles([newcomer, veteran])
+    assert (newcomer["percentiles"]["live_minutes"]["all"], newcomer["percentiles"]["live_minutes_daily"]["all"]) == (0, 100)
+
+
+def test_score_catchphrases_keeps_phrases_she_says_more_than_others():
+    texts = ["可恶 又下雨", "可恶", "好可恶啊", "可恶可恶", "真可恶", "今天也加油", "今天好累", "今天吃啥", "今天直播", "今天排练"]
+    result = score_catchphrases(["可恶", "今天", "没出现过", "好可恶"], texts, ["可恶"], ["今天天气不错"] * 20 + ["晚安"] * 20)
+    # 今天 is as common for everyone else, 没出现过 never appears, 好可恶 is too rare.
+    assert result["items"] == [{"phrase": "可恶", "total": 5, "lift": 20.0, "last_year": 1}]
+
+
+def test_interaction_rankings_count_visits_between_members():
+    interactions = {
+        "407126": {"room_to": {"1001": Counter({"2026-03-01": 2, "2025-03-01": 9})}, "room_from": {},
+                   "danmaku_to": {"1001": Counter({"2026-03-02": 3}), "1002": Counter({"2026-03-02": 1})}, "danmaku_from": {}},
+        "1001": {"room_to": {}, "room_from": {"407126": Counter({"2026-03-01": 2})},
+                 "danmaku_to": {}, "danmaku_from": {"407126": Counter({"2026-03-02": 3})}},
+        "1002": {"room_to": {}, "room_from": {}, "danmaku_to": {}, "danmaku_from": {"407126": Counter({"2026-03-02": 1})}},
+    }
+    boards = interaction_rankings(interactions, {"407126": YANG_YE, "1001": CHEN_LIN, "1002": YU_JIAWEI},
+                                  date(2026, 1, 1), date(2026, 11, 28))
+    by_title = {board["title"]: [(row["name"], row["count"], row["members"]) for row in board["rows"]] for board in boards}
+    assert by_title["最爱串门"] == [("杨晔", 6, 2)]
+    assert by_title["最受欢迎"] == [("陈琳", 5, 1), ("禹佳蔚", 1, 1)]
+    assert by_title["最爱去别人直播间"] == [("杨晔", 4, 2)]
+    assert by_title["房间最热闹"] == [("陈琳", 2, 1)]
 
 
 def test_add_mood_percentiles_compares_members_with_mood_labels():
@@ -189,34 +235,67 @@ def test_add_mood_scores_rank_months_against_every_members_months():
 
 
 def test_add_intimacy_ranks_by_the_partners_share_not_the_count():
-    def report(member_id, name, mutual):
-        return {"member_pocket_id": member_id, "member_name": name, "group_name": "SNH48", "team_name": "TEAM X",
+    def report(member_id, name, mutual, team_name="TEAM X"):
+        return {"member_pocket_id": member_id, "member_name": name, "group_name": "SNH48", "team_name": team_name,
                 "mutual": mutual}
     # 陈琳 visits everyone, so 100 visits with 杨晔 are a small part of hers; 王睿琦 visits few people.
     reports = [
         report("407126", "杨晔", {"1001": 100, "1003": 20, "1004": 4}),
         report("1001", "陈琳", {"407126": 100, "1003": 30, "1004": 870}),
-        report("1003", "王睿琦", {"407126": 20, "1001": 30}),
+        report("1003", "王睿琦", {"407126": 20, "1001": 30}, team_name="TEAM HII"),
         report("1004", "杨冰怡", {"407126": 4, "1001": 870}),
     ]
     add_intimacy(reports)
     assert [(row["name"], row["count"], row["share"]) for row in reports[0]["intimacy"]] == [
         ("王睿琦", 20, 40.0), ("陈琳", 100, 10.0)]
     assert [row["name"] for row in reports[2]["intimacy"]] == ["杨晔", "陈琳"]
+    # 杨晔's own team has 104 visits with her out of its members' 1874; TEAM HII has 20 out of 50.
+    assert [(row["team_name"], row["count"], row["share"], row["own"]) for row in reports[0]["team_intimacy"]] == [
+        ("TEAM HII", 20, 40.0, False), ("TEAM X", 104, 5.5, True)]
     assert all("mutual" not in report for report in reports)
 
 
 def test_member_report_page_and_api(settings, repository):
-    result = {"kind": "member", "member_name": "杨晔", "group_name": "SNH48", "team_name": "TEAM X"}
+    members = [
+        ("407126", "杨晔", "SNH48", "TEAM X", "data:image/jpeg;base64," + base64.b64encode(b"jpeg bytes").decode()),
+        ("1005", "新人", "SNH48", "预备生", None),
+        ("1008", "许佳琪", "SNH48", "TEAM SII", None),
+        ("1009", "蒋舒婷", "SNH48", "TEAM HII", None),
+        ("1010", "胡晓慧", "SNH48", "TEAM NII", None),
+        ("1006", "王嘉瑜", "CKG48", "TEAM C", None),
+        ("1007", "朱怡欣", "GNZ48", "TEAM Z", None),
+    ]
     with repository.database.connect() as connection:
-        connection.execute(
-            "INSERT INTO member_reports VALUES ('407126', '2026', '杨晔', ?, '2026-11-28')",
-            (json.dumps(result, ensure_ascii=False),),
-        )
+        for pocket_id, name, group_name, team_name, avatar in members:
+            result = {"kind": "member", "member_name": name, "group_name": group_name, "team_name": team_name,
+                      "member_avatar": avatar}
+            connection.execute(
+                "INSERT INTO member_reports VALUES (?, '2026', ?, ?, '2026-11-28')",
+                (pocket_id, name, json.dumps(result, ensure_ascii=False)),
+            )
     app = create_app(settings, ApplicationServices(repository=repository))
     with TestClient(app) as client:
-        assert 'id="member-report-select"' not in client.get("/report").text
-        assert 'id="member-report-select"' in client.get("/report/member").text
+        assert 'class="member-card"' not in client.get("/report").text
+        picker = client.get("/report/member").text
+        assert 'href="/report/member/407126"' in picker and "<select" not in picker
+        assert 'src="/api/member-reports/407126/avatar"' in picker and 'src="/api/member-reports/1005/avatar"' not in picker
+        # SNH48 first, its teams in the order S, N, H, X and trainees last; then GNZ48, then the other groups.
+        expected_order = ("许佳琪", "胡晓慧", "蒋舒婷", "杨晔", "新人", "朱怡欣", "王嘉瑜")
+        assert [picker.index(name) for name in expected_order] == sorted(picker.index(name) for name in expected_order)
+        avatar = client.get("/api/member-reports/407126/avatar")
+        assert avatar.content == b"jpeg bytes" and avatar.headers["content-type"] == "image/jpeg"
+        assert client.get("/api/member-reports/1005/avatar").status_code == 404
+        assert "互动排行还没有生成" in client.get("/report/interactions").text
+        rankings = {"year": 2026, "data_end": "2026-11-28", "members_scanned": 4, "members_total": 4, "boards": [
+            {"title": "最爱串门", "note": "说明", "rows": [
+                {"member_pocket_id": "407126", "name": "杨晔", "group_name": "SNH48", "team_name": "TEAM X",
+                 "count": 1234, "members": 7}]}]}
+        with repository.database.connect() as connection:
+            connection.execute("INSERT INTO interaction_rankings VALUES (1, ?, '2026-11-28')",
+                               (json.dumps(rankings, ensure_ascii=False),))
+        page = client.get("/report/interactions").text
+        assert "最爱串门" in page and "1,234 次" in page and 'href="/report/member/407126"' in page
+        assert 'href="/report/interactions" class="is-active"' in page
         page = client.get("/report/member/407126")
         assert page.status_code == 200 and 'data-member-id="407126"' in page.text
         assert client.get("/api/member-reports/407126").json()["member_name"] == "杨晔"

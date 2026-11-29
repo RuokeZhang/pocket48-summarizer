@@ -77,6 +77,9 @@ class Settings(BaseSettings):
 
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8000, ge=1, le=65535)
+    # Past this many open connections the server answers 503 at once instead of piling work up
+    # on a small machine; pages that matter retry on their own.
+    web_concurrency_limit: int = Field(default=200, ge=10, le=10_000)
     app_release: str = "development"
     allow_remote_bind: bool = False
     trusted_hosts: str = "localhost,127.0.0.1,testserver"
