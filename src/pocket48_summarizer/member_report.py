@@ -22,6 +22,8 @@ import zlib
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
 
+import httpx
+
 from .annual_report import (
     GIFT_PRICE_SNAPSHOT_PATH,
     AnnualReportRepository,
@@ -1123,8 +1125,13 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 continue
             try:
                 result["member_avatar"] = shrink_avatar(await msg48.fetch_avatar(member.avatar)) if member.avatar else None
-            except (AppError, ValueError, OSError):
-                result["member_avatar"] = None
+            except (AppError, ValueError, OSError, httpx.HTTPError):
+                # One slow image host must not stop the run or blank an avatar: keep the stored one.
+                with main_database.connect() as connection:
+                    stored = connection.execute(
+                        "SELECT json_extract(result_json, '$.member_avatar') AS avatar FROM member_reports "
+                        "WHERE member_pocket_id = ?", (member.pocket_id,)).fetchone()
+                result["member_avatar"] = stored["avatar"] if stored else None
             result["generated_at"] = _now()
             with main_database.connect() as connection:
                 connection.execute("DELETE FROM member_reports WHERE member_pocket_id = ?", (member.pocket_id,))
