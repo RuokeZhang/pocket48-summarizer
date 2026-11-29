@@ -86,9 +86,15 @@ echo "== 3/4  Copy SQL to ECS =="
 scp -i "$SSH_KEY" "$push_sql_local" "$ECS_HOST:$push_sql_remote"
 
 echo "== 4/4  Apply on ECS in a single transaction =="
-ssh -i "$SSH_KEY" "$ECS_HOST" \
-  "sqlite3 '$ECS_DB' 'PRAGMA foreign_keys=OFF; BEGIN; .read $push_sql_remote
-COMMIT;' && rm -f '$push_sql_remote'"
+# The statements go in on stdin: sqlite3 only accepts a dot-command such as .read at the
+# start of a line, not after SQL inside one command-line argument.
+ssh -i "$SSH_KEY" "$ECS_HOST" "sqlite3 '$ECS_DB' && rm -f '$push_sql_remote'" <<SQL
+.bail on
+PRAGMA foreign_keys=OFF;
+BEGIN;
+.read $push_sql_remote
+COMMIT;
+SQL
 
 echo
 echo "Done. Pushed $kept INSERT statements."

@@ -1,10 +1,12 @@
 import base64
+import io
 import json
 from collections import Counter
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pocket48_summarizer.annual_report import ReportMember
 from pocket48_summarizer.annual_report_stats import AliasWindow, RoomMessage
@@ -256,8 +258,11 @@ def test_add_intimacy_ranks_by_the_partners_share_not_the_count():
 
 
 def test_member_report_page_and_api(settings, repository):
+    full_size_avatar = io.BytesIO()
+    Image.new("RGB", (240, 240), "#F49AB0").save(full_size_avatar, format="JPEG")
     members = [
-        ("407126", "杨晔", "SNH48", "TEAM X", "data:image/jpeg;base64," + base64.b64encode(b"jpeg bytes").decode()),
+        ("407126", "杨晔", "SNH48", "TEAM X",
+         "data:image/jpeg;base64," + base64.b64encode(full_size_avatar.getvalue()).decode()),
         ("1005", "新人", "SNH48", "预备生", None),
         ("1008", "许佳琪", "SNH48", "TEAM SII", None),
         ("1009", "蒋舒婷", "SNH48", "TEAM HII", None),
@@ -283,7 +288,8 @@ def test_member_report_page_and_api(settings, repository):
         expected_order = ("许佳琪", "胡晓慧", "蒋舒婷", "杨晔", "新人", "朱怡欣", "王嘉瑜")
         assert [picker.index(name) for name in expected_order] == sorted(picker.index(name) for name in expected_order)
         avatar = client.get("/api/member-reports/407126/avatar")
-        assert avatar.content == b"jpeg bytes" and avatar.headers["content-type"] == "image/jpeg"
+        assert avatar.headers["content-type"] == "image/jpeg"
+        assert Image.open(io.BytesIO(avatar.content)).size == (112, 112)
         assert client.get("/api/member-reports/1005/avatar").status_code == 404
         assert "互动排行还没有生成" in client.get("/report/interactions").text
         rankings = {"year": 2026, "data_end": "2026-11-28", "members_scanned": 4, "members_total": 4, "boards": [

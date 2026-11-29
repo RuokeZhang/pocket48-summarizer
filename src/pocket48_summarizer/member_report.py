@@ -893,7 +893,7 @@ async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool, r
         await msg48.close()
 
 
-async def scan_ranks(settings: Settings, member_ids: list[str]) -> None:
+async def scan_ranks(settings: Settings, member_ids: list[str], reverse: bool) -> None:
     """Each live's contribution board, the only public record of 鸡腿 before
     the replay danmaku started listing gifts in May 2026."""
     database = archive_database(settings)
@@ -904,6 +904,8 @@ async def scan_ranks(settings: Settings, member_ids: list[str]) -> None:
         targets = [member for member in repository.list_members() if member.in_group]
         if member_ids:
             targets = [member for member in targets if member.pocket_id in member_ids]
+        if reverse:
+            targets.reverse()
         for index, member in enumerate(targets, start=1):
             lives = load_archive(database, member.pocket_id, "lives")
             if lives is None:
@@ -1167,6 +1169,7 @@ def main() -> None:
     rooms_parser.add_argument("--reverse", action="store_true", help="start from the last member")
     ranks_parser = commands.add_parser("scan-ranks", help="download each live's contribution board")
     ranks_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
+    ranks_parser.add_argument("--reverse", action="store_true", help="start from the last member")
     generate_parser = commands.add_parser("generate", help="build every scanned member's report")
     generate_parser.add_argument("--member", action="append", default=[],
                                  help="only store these members' reports; all members are still read")
@@ -1175,7 +1178,7 @@ def main() -> None:
     if args.command == "scan":
         asyncio.run(scan(settings, args.member, args.refresh, args.reverse))
     elif args.command == "scan-ranks":
-        asyncio.run(scan_ranks(settings, args.member))
+        asyncio.run(scan_ranks(settings, args.member, args.reverse))
     elif args.command == "scan-rooms":
         asyncio.run(scan_rooms(settings, args.member, args.refresh, args.reverse))
     else:

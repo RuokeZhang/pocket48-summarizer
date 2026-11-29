@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import re
 from dataclasses import asdict
+from functools import lru_cache
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
+from PIL import Image
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -2544,15 +2547,29 @@ async def member_report_data(request: Request, pocket_id: str) -> Response:
     return Response(report_json, media_type="application/json", headers={"Cache-Control": "public, max-age=300"})
 
 
+AVATAR_THUMBNAIL_SIZE = 112
+
+
+@lru_cache(maxsize=512)
+def avatar_thumbnail(avatar_data_url: str) -> bytes:
+    """The member picker shows every avatar at once, and at full size that alone filled the
+    server's uplink, so they are served as small thumbnails."""
+    with Image.open(io.BytesIO(base64.b64decode(avatar_data_url.split(",", 1)[1]))) as image:
+        thumbnail = image.convert("RGB").resize((AVATAR_THUMBNAIL_SIZE, AVATAR_THUMBNAIL_SIZE), Image.Resampling.LANCZOS)
+    output = io.BytesIO()
+    thumbnail.save(output, format="JPEG", quality=70, optimize=True)
+    return output.getvalue()
+
+
 @router.get("/api/member-reports/{pocket_id}/avatar")
 async def member_report_avatar(request: Request, pocket_id: str) -> Response:
     avatar = (request.app.state.annual_reports.member_report_avatar(pocket_id, "2026") if pocket_id.isdigit() else None) or ""
     if not avatar.startswith("data:image/jpeg;base64,"):
         raise AppError("report_not_found", "这位成员没有头像", False)
     return Response(
-        base64.b64decode(avatar.split(",", 1)[1]),
+        avatar_thumbnail(avatar),
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=604800"},
     )
 
 
