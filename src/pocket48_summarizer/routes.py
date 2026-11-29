@@ -7,6 +7,7 @@ import re
 from dataclasses import asdict
 from functools import lru_cache
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
@@ -1356,6 +1357,16 @@ async def set_glossary_alias_active(
     )
     return RedirectResponse(
         "/glossary?saved=alias-state", status_code=303
+    )
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    # Some in-app browsers ask for /favicon.ico without reading the page's icon link.
+    return FileResponse(
+        Path(__file__).parent / "static" / "favicon.png",
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=604800"},
     )
 
 

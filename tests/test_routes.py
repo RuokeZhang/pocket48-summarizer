@@ -474,6 +474,20 @@ def test_rejects_untrusted_host_header(settings, repository):
         assert response.status_code == 400
 
 
+def test_serves_site_icon(settings, repository):
+    app = create_app(
+        settings,
+        ApplicationServices(repository=repository, worker=DummyWorker()),
+    )
+    with TestClient(app) as client:
+        icon = client.get("/favicon.ico")
+        home = client.get("/")
+
+    assert icon.status_code == 200
+    assert icon.headers["content-type"] == "image/png"
+    assert '<link rel="icon" type="image/png" href="' in home.text
+
+
 def test_english_home_redirects_to_language_override(settings, repository):
     app = create_app(
         settings,
