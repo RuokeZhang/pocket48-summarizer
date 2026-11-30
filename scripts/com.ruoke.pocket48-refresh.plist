@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs scripts/refresh-member-reports.sh every day at 03:30 local time; the script
+  itself only does the work when two days have passed since its last success.
+  A run missed while the Mac sleeps starts when it wakes.
+  Install:   cp scripts/com.ruoke.pocket48-refresh.plist ~/Library/LaunchAgents/
+             launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ruoke.pocket48-refresh.plist
+  Remove:    launchctl bootout gui/$(id -u)/com.ruoke.pocket48-refresh
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ruoke.pocket48-refresh</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/ruoke/workspace/pocket48-summarizer/scripts/refresh-member-reports.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/ruoke/workspace/pocket48-summarizer</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/ruoke/workspace/pocket48-summarizer/data/tmp/refresh-launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ruoke/workspace/pocket48-summarizer/data/tmp/refresh-launchd.log</string>
+</dict>
+</plist>

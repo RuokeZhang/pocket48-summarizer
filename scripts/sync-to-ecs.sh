@@ -17,6 +17,7 @@
 # Usage:
 #   scripts/sync-to-ecs.sh
 #   scripts/sync-to-ecs.sh --dry-run
+#   scripts/sync-to-ecs.sh --reports-only   # only the annual report tables
 
 set -euo pipefail
 
@@ -37,9 +38,13 @@ PUSH_TABLES=(
 )
 
 DRY_RUN=false
-if [[ "${1:-}" == "--dry-run" ]]; then
-  DRY_RUN=true
-fi
+for argument in "$@"; do
+  case "$argument" in
+    --dry-run) DRY_RUN=true ;;
+    --reports-only) PUSH_TABLES=(member_reports election_analysis interaction_rankings) ;;
+    *) echo "Unknown option: $argument" >&2; exit 1 ;;
+  esac
+done
 
 if [[ ! -f "$LOCAL_DB" ]]; then
   echo "Local DB not found: $LOCAL_DB" >&2

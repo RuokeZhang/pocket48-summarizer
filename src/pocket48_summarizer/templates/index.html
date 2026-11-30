@@ -5,7 +5,13 @@
     <div>
       <p class="eyebrow">Pocket48 replay workflow</p>
       <h1 data-i18n="homeHeroTitle">从直播回放到字幕、总结与精彩片段</h1>
-      <p class="lede" data-i18n="homeHeroLede">粘贴公开回放链接，自动整理完整字幕与弹幕，生成 AI 时间线和高光；支持在线播放、按时间跳转，并一键剪辑视频。</p>
+      <ul class="feature-list">
+        <li data-i18n="homeFeatureTranscript">完整字幕和弹幕</li>
+        <li data-i18n="homeFeatureSummary">AI 时间线和高光</li>
+        <li data-i18n="homeFeaturePlayback">在线播放，按时间跳转</li>
+        <li data-i18n="homeFeatureClips">一键剪辑视频，多种模板</li>
+      </ul>
+      <p class="feature-auto" data-i18n="homeFeatureAuto">自动处理杨晔的所有直播：每天检查新回放，字幕和总结自动生成。</p>
       {% if current_user and current_user.id != "local" %}
         {% if has_unlimited_jobs %}
           <p class="quota-copy" data-i18n="quotaUnlimited">当前额度：无限任务，单个回放最长由站点配置限制。</p>
