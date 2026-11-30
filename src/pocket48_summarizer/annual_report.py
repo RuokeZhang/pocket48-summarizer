@@ -523,6 +523,7 @@ class AnnualReportWorker:
         self.worker_id = f"report-{uuid.uuid4()}"
         self.logger = logging.getLogger(__name__)
         self._wake = asyncio.Event()
+        self._member_rooms: dict[str, str] = {}
         self._task: asyncio.Task | None = None
         self._progress = ""
 
@@ -623,6 +624,16 @@ class AnnualReportWorker:
                 "公开存档里没有找到这个账号的发言，请确认 UID，或在高级选项里填写你用过的昵称",
                 False,
             )
+        member_room = await self._member_room(job.member_pocket_id, job.member_name)
+        # A message in the member's room counts as hers even when the archive gives the room
+        # no owner name ("未知房间"), as it does for some new members.
+        room_messages = [
+            RoomMessage(message.timestamp_ms,
+                        job.member_name if member_room and message.server_id == member_room
+                        else message.room_info.owner_name,
+                        message.nickname, message.msg_type, message.content)
+            for message in messages
+        ]
         self._set_progress(f"正在获取{job.member_name}的直播列表")
         live_list = await self._member_replays(job.member_pocket_id)
         since_ms = scope_start_ms(job.scope)
@@ -630,8 +641,7 @@ class AnnualReportWorker:
         author_keys = {
             window.key for window in build_alias_windows(
                 [(item.nickname, item.first_used_ms) for item in nicknames],
-                [RoomMessage(message.timestamp_ms, message.room_info.owner_name,
-                             message.nickname, message.msg_type, message.content) for message in messages],
+                room_messages,
                 job.extra_nicknames,
             )
         }
@@ -643,11 +653,7 @@ class AnnualReportWorker:
             scope=job.scope,
             data_end=china_today(),
             archive_nicknames=[(item.nickname, item.first_used_ms) for item in nicknames],
-            room_messages=[
-                RoomMessage(message.timestamp_ms, message.room_info.owner_name,
-                            message.nickname, message.msg_type, message.content)
-                for message in messages
-            ],
+            room_messages=room_messages,
             replays=replays,
             extra_nicknames=job.extra_nicknames,
             gift_table=await self._gift_table(),
@@ -659,6 +665,21 @@ class AnnualReportWorker:
         result["member_avatar"] = await self._avatar(member.avatar if member else "")
         result["generated_at"] = _now().isoformat()
         return result
+
+    async def _member_room(self, member_pocket_id: str, member_name: str) -> str:
+        """The member's room server id: from the room list when the room carries her name,
+        otherwise the room she posts in most. Kept for the worker's lifetime."""
+        if member_pocket_id not in self._member_rooms:
+            server_id = ""
+            try:
+                rooms = [room for room in await self.msg48.rooms() if room.get("ownerName") == member_name]
+                server_id = str(rooms[0]["serverId"]) if len(rooms) == 1 else ""
+                if not server_id:
+                    server_id = await self.msg48.busiest_room(member_pocket_id)
+            except AppError as exc:
+                self.logger.info("Room lookup for %s failed: %s", member_name, exc.code)
+            self._member_rooms[member_pocket_id] = server_id
+        return self._member_rooms[member_pocket_id]
 
     async def _gift_table(self) -> dict:
         """Daily copy of the public gift price list, falling back to the bundled snapshot."""

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from urllib.parse import urlparse
 
 import httpx
@@ -45,6 +46,9 @@ class ArchiveMessage(BaseModel):
     msg_type: str = Field(default="", max_length=64)
     content: str = Field(default="", max_length=20_000)
     avatar: str = Field(default="", max_length=300)
+    # The room's own id. Some new members' rooms carry no owner name ("未知房间"), so
+    # this is the only reliable way to tell which room a message was sent in.
+    server_id: str = Field(default="", max_length=32)
     room_info: ArchiveRoomInfo = Field(default_factory=ArchiveRoomInfo)
 
     @field_validator("avatar", mode="before")
@@ -141,6 +145,19 @@ class Msg48Client:
             )
         messages = [message for message in parse_archive_rows(rows) if message.user_id == uid]
         return messages, len(rows) >= SEARCH_LIMIT
+
+    async def busiest_room(self, uid: str) -> str:
+        """The room (server id) this account posted the most of its recent messages in;
+        for a member, that is her own room."""
+        base_url = self.settings.msg48_base_url.rstrip("/")
+        payload = await self._json("POST", f"{base_url}/api/search", self.settings.max_msg48_response_bytes, json_body={
+            "query": "", "search_type": "ik_max_phrase", "room_id": "", "idol_type": "", "team_filter": "",
+            "msg_types": ["TEXT"], "user_id": uid, "nickname": "", "nickname_search_type": "ik_max_phrase",
+            "start_date": "", "end_date": "", "limit": 200, "sort_order": "desc",
+        })
+        counts = Counter(message.server_id for message in parse_archive_rows((payload or {}).get("results") or [])
+                         if message.user_id == uid and message.server_id)
+        return counts.most_common(1)[0][0] if counts else ""
 
     async def rooms(self) -> list[dict]:
         """Every archived room: serverId, ownerName, groupName, team."""

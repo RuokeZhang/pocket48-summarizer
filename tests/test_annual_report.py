@@ -271,6 +271,12 @@ class FakeMsg48:
     async def member_index(self):
         return []
 
+    async def rooms(self):
+        return [{"serverId": 100, "ownerName": "杨晔"}, {"serverId": 200, "ownerName": "未知房间"}]
+
+    async def busiest_room(self, uid):
+        return "200"
+
     async def close(self):
         return None
 
@@ -295,6 +301,27 @@ class FakePocket48:
     async def fetch_danmaku(self, url):
         self.danmaku_fetches += 1
         return "[00:00:30]小明\t来了\n[00:01:00]路人\t你好"
+
+
+class UnnamedRoomMsg48(FakeMsg48):
+    """A new member whose room the archive lists as 未知房间."""
+
+    async def rooms(self):
+        return [{"serverId": 200, "ownerName": "未知房间"}, {"serverId": 300, "ownerName": "未知房间"}]
+
+    async def user_messages(self, uid):
+        def message(server_id, content):
+            return ArchiveMessage(user_id=int(uid), nickname="小明", timestamp=ms(2026, 1, 2), msg_type="TEXT",
+                                  content=content, server_id=server_id, room_info={"ownerName": "未知房间"})
+        return [message(200, "在她的房间"), message(200, "又来了"), message(300, "别人的未知房间")], False
+
+
+async def test_worker_counts_messages_in_a_room_without_an_owner_name(settings, reports):
+    worker = AnnualReportWorker(settings, reports, FakePocket48(), UnnamedRoomMsg48())
+    job = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="x")
+    await worker._process(reports.claim_next(worker.worker_id, 60))
+    # The member's room is found as the room she posts in most (200), not by its name.
+    assert reports.get(job.id).result["totals"]["room"] == 2
 
 
 async def test_worker_pipeline_generates_and_caches_danmaku(settings, reports):
