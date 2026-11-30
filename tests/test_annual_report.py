@@ -115,6 +115,28 @@ def build_sample_report(scope="2025-2026"):
     )
 
 
+def test_build_report_shows_the_nickname_used_most_recently():
+    room_messages = [
+        RoomMessage(ms(2025, 3, 1), "杨晔", "旧名字", "TEXT", "第一句"),
+        RoomMessage(ms(2025, 9, 1), "杨晔", "新名字", "TEXT", "换了名字"),
+        # Back to the old nickname, in another member's room.
+        RoomMessage(ms(2026, 4, 1), "陈琳", "旧名字", "TEXT", "又换回来了"),
+    ]
+    report = build_report(
+        member_name="杨晔", scope="2025-2026", data_end=date(2026, 4, 30),
+        archive_nicknames=[("旧名字", ms(2025, 3, 1)), ("新名字", ms(2025, 9, 1))],
+        room_messages=room_messages, replays=[], extra_nicknames=[],
+    )
+    assert report["display_name"] == "旧名字"
+    renamed = build_report(
+        member_name="杨晔", scope="2025-2026", data_end=date(2026, 4, 30),
+        archive_nicknames=[("旧名字", ms(2025, 3, 1)), ("最新名字", ms(2026, 4, 20))],
+        room_messages=room_messages[:1], replays=[], extra_nicknames=[],
+    )
+    # Renamed after the last message: the archive's nickname history knows the new name.
+    assert renamed["display_name"] == "最新名字"
+
+
 def test_build_report_counts_spoken_messages_and_attendance():
     report = build_sample_report()
     assert report["totals"] == {

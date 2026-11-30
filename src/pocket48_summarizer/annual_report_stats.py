@@ -176,7 +176,7 @@ DANMAKU_EVENT_RE = re.compile(
 )
 SPOKEN_ROOM_TYPES = {"TEXT", "REPLY"}
 # Bump when the statistics change meaning, so cached results are not reused.
-REPORT_VERSION = 9
+REPORT_VERSION = 10
 LIVE_GIFT_RE = re.compile(r"^送给\S+\s*(\d+)个(.+)$")
 
 
@@ -540,8 +540,13 @@ def build_report(
 
     attended_counts = [len(lines) for lines in matched.values()]
     total_lives = len(scoped_replays)
-    display_name = nickname_list[-1]["name"] if nickname_list else (
-        sorted(archive_nicknames, key=lambda item: item[1])[-1][0] if archive_nicknames else "")
+    # The name the fan uses now: whichever nickname was seen most recently anywhere, in this
+    # member's lives, in any room, or as the newest entry of the archive's nickname history.
+    # (The newest first appearance is not enough: a fan can go back to an older nickname.)
+    sightings = [(entry["last"], entry["name"]) for entry in nickname_stats.values() if entry["name"]]
+    sightings += [(message.timestamp_ms, message.nickname) for message in room_messages if message.nickname]
+    sightings += [(first_used_ms, nickname) for nickname, first_used_ms in archive_nicknames if nickname]
+    display_name = max(sightings)[1] if sightings else ""
     return {
         "version": REPORT_VERSION,
         "member_name": member_name,
