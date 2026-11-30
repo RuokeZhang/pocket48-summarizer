@@ -3357,18 +3357,20 @@ code { color: #d4c8ff; }
 .circle-toolbar input { flex: 1 1 200px; min-width: 0; padding: 8px 12px; border: 1px solid #2b303d; border-radius: 10px; background: #151821; color: inherit; font: inherit; }
 .circle-toolbar button { padding: 8px 14px; border: 1px solid #2b303d; border-radius: 10px; background: #1d212c; color: inherit; font: inherit; cursor: pointer; }
 .circle-stage { position: relative; }
-.circle-map { display: block; width: 100%; height: min(72vh, 720px); background: #151821; border: 1px solid #2b303d; border-radius: 12px; touch-action: none; user-select: none; cursor: grab; }
-.circle-bubble { fill: rgba(255, 255, 255, 0.035); stroke: #353b4d; stroke-width: 1.5; }
-.circle-bubble-label { fill: #8c93a6; font-size: 16px; text-anchor: middle; }
-.circle-links line { stroke: #6d7590; stroke-opacity: 0.28; }
+.circle-map { display: block; width: 100%; height: min(72vh, 720px); background: #efe6d3; border: 1px solid #2b303d; border-radius: 12px; touch-action: none; user-select: none; cursor: grab; }
+.circle-territory { opacity: 0.42; }
+.circle-territory-label { font-family: "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif; font-size: 58px; letter-spacing: 4px; text-anchor: middle; opacity: 0.85; }
+.circle-bubble { fill: rgba(255, 252, 244, 0.4); stroke: rgba(60, 50, 40, 0.3); stroke-width: 1.2; }
+.circle-bubble-label { fill: #6b6256; font-family: "Kaiti SC", "STKaiti", "KaiTi", serif; font-size: 16px; text-anchor: middle; }
+.circle-links line { stroke: #3b352e; stroke-opacity: 0.12; }
 .circle-node { cursor: pointer; }
-.circle-node circle { stroke: #151821; stroke-width: 1; }
-.circle-node text { fill: #d7dbe6; font-size: 9px; text-anchor: middle; pointer-events: none; }
+.circle-node circle { stroke: #f4ede0; stroke-width: 1; }
+.circle-node text { fill: #2b2620; font-size: 9px; text-anchor: middle; pointer-events: none; }
 .circle-map.is-focused .circle-node { opacity: 0.18; }
 .circle-map.is-focused .circle-node.is-selected, .circle-map.is-focused .circle-node.is-partner { opacity: 1; }
 .circle-map.is-focused .circle-links line { stroke-opacity: 0.05; }
-.circle-map.is-focused .circle-links line.is-highlighted { stroke: #ff8bad; stroke-opacity: 0.85; }
-.circle-node.is-selected circle { stroke: #fff; stroke-width: 3; }
+.circle-map.is-focused .circle-links line.is-highlighted { stroke: #b03a2e; stroke-opacity: 0.9; }
+.circle-node.is-selected circle { stroke: #b03a2e; stroke-width: 3; }
 .circle-panel { position: absolute; top: 12px; right: 12px; width: min(300px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 14px 16px; background: rgba(21, 24, 33, 0.95); border: 1px solid #2b303d; border-radius: 12px; }
 .circle-panel h2 { margin: 0 28px 2px 0; }
 .circle-panel h3 { margin: 14px 0 6px; font-size: 14px; color: #aab0bf; }

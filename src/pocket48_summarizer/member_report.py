@@ -519,15 +519,18 @@ def interaction_rankings(interactions: dict[str, dict[str, dict[str, Counter]]],
     return boards
 
 
-FRIEND_CIRCLE_MAX_PASSES = 20
+FRIEND_CIRCLE_MIN_TIE = 5
+# Placed on the friend-circle map with the team they actually perform with, per the site owner.
+FRIEND_CIRCLE_TEAM_OVERRIDES = {"左婧媛": ("SNH48", "TEAM X"), "林舒晴": ("SNH48", "TEAM HII")}
 
 
 def friend_circles(members: list[dict]) -> dict:
     """Group members who interact with each other a lot into circles.
     members: [{"member_pocket_id", "name", "group_name", "team_name", "partners", "has_avatar"}], where partners are a
     member report's top partners and each partner's "total" counts both directions.
-    Circles are found by moving each member to the neighbouring circle that raises modularity most
-    (the first phase of the Louvain method), repeated until nobody moves."""
+    Starting from the busiest pair, two circles merge when every member of the merged circle has a
+    tie with more than half of the others, so a circle is a group that mostly knows each other, not
+    a few people who only share one friend. Ties under FRIEND_CIRCLE_MIN_TIE interactions don't count."""
     names = Counter(member["name"] for member in members)
     id_by_name = {member["name"]: member["member_pocket_id"] for member in members if names[member["name"]] == 1}
     weights: dict[tuple[str, str], int] = {}
@@ -550,43 +553,40 @@ def friend_circles(members: list[dict]) -> dict:
     for (first_id, second_id), weight in weights.items():
         neighbours[first_id][second_id] = weight
         neighbours[second_id][first_id] = weight
-    twice_total_weight = 2 * sum(weights.values())
     strength = {member_id: sum(links.values()) for member_id, links in neighbours.items()}
+
+    def knows_most(member_ids: list[str]) -> bool:
+        return all(
+            2 * sum(1 for other_id in member_ids if neighbours[member_id].get(other_id, 0) >= FRIEND_CIRCLE_MIN_TIE)
+            > len(member_ids) - 1
+            for member_id in member_ids)
+
+    circle_members: dict[str, list[str]] = {member_id: [member_id] for member_id in neighbours}
     circle_of = {member_id: member_id for member_id in neighbours}
-    circle_strength = dict(strength)
-    for _ in range(FRIEND_CIRCLE_MAX_PASSES):
-        moved = False
-        for member_id in sorted(neighbours):
-            current_circle = circle_of[member_id]
-            circle_strength[current_circle] -= strength[member_id]
-            weight_to_circle: Counter = Counter()
-            for other_id, weight in neighbours[member_id].items():
-                weight_to_circle[circle_of[other_id]] += weight
-
-            def gain(circle: str) -> float:
-                return weight_to_circle[circle] - strength[member_id] * circle_strength[circle] / twice_total_weight
-
-            best_circle = current_circle
-            for circle in sorted(weight_to_circle):
-                if gain(circle) > gain(best_circle):
-                    best_circle = circle
-            circle_of[member_id] = best_circle
-            circle_strength[best_circle] += strength[member_id]
-            moved = moved or best_circle != current_circle
-        if not moved:
-            break
-
-    circle_members: dict[str, list[str]] = defaultdict(list)
-    for member_id, circle in circle_of.items():
-        circle_members[circle].append(member_id)
+    for (first_id, second_id), weight in sorted(weights.items(), key=lambda item: (-item[1], item[0])):
+        first_circle, second_circle = circle_of[first_id], circle_of[second_id]
+        if weight < FRIEND_CIRCLE_MIN_TIE or first_circle == second_circle:
+            continue
+        merged = circle_members[first_circle] + circle_members[second_circle]
+        if knows_most(merged):
+            circle_members[first_circle] = merged
+            del circle_members[second_circle]
+            for member_id in merged:
+                circle_of[member_id] = first_circle
     circles = sorted((sorted(member_ids, key=lambda member_id: -strength[member_id])
                       for member_ids in circle_members.values()), key=lambda member_ids: (-len(member_ids), member_ids[0]))
     circle_index = {member_id: index for index, member_ids in enumerate(circles) for member_id in member_ids}
+    team_of = {member["member_pocket_id"]: FRIEND_CIRCLE_TEAM_OVERRIDES.get(
+                   member["name"], (member["group_name"], member["team_name"])) for member in members}
+    closest_teammate = {member_id: max((weight for other_id, weight in neighbours[member_id].items()
+                                        if team_of[other_id] == team_of[member_id]), default=0)
+                        for member_id in neighbours}
     return {
         "members": [
             {"member_pocket_id": member["member_pocket_id"], "name": member["name"],
-             "group_name": member["group_name"], "team_name": member["team_name"],
+             "group_name": team_of[member["member_pocket_id"]][0], "team_name": team_of[member["member_pocket_id"]][1],
              "has_avatar": member.get("has_avatar", False),
+             "closest_teammate": closest_teammate[member["member_pocket_id"]],
              "circle": circle_index[member["member_pocket_id"]], "strength": strength[member["member_pocket_id"]],
              "partners": partner_lists[member["member_pocket_id"]]}
             for member in members if member["member_pocket_id"] in circle_index

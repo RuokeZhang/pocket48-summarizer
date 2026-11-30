@@ -2,7 +2,7 @@
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
   <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-28"></script>
-  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-2"></script>{% endif %}
+  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-9"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <section class="report-page">
@@ -111,7 +111,7 @@
 {% elif report_tab == "circles" %}
   <div class="report-intro">
     <h1>好友圈</h1>
-    <p>两位成员互相去房间留言、去直播间发弹幕越多，连线越粗。经常互动的一群人会围成一个圈。滚轮或双指缩放，拖动平移；点一位成员，看她最亲近的好友。</p>
+    <p>两位成员互相去房间留言、去直播间发弹幕越多，连线越粗。经常互动的一群人会围成一个圈，圈里每个人都和一半以上的人有来往，只靠同一个朋友连起来的人不会算进同一个圈。滚轮或双指缩放，拖动平移；点一位成员，看她最亲近的好友。</p>
   </div>
   <div class="circle-toolbar">
     <input id="circle-search" type="search" list="circle-member-names" placeholder="搜索成员" aria-label="搜索成员">

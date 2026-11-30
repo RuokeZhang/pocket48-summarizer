@@ -403,10 +403,44 @@ def test_friend_circles_groups_members_who_interact_with_each_other():
     ])
     circles = [sorted(circle["members"]) for circle in result["circles"]]
     assert sorted(circles) == [["1", "2", "3"], ["4", "5", "6"]]
+
+    # 辛 talks only to 甲, so she stands alone instead of joining 甲's circle.
+    with_loner = friend_circles([
+        member("1", "甲", [partner("乙", 50), partner("丙", 40), partner("辛", 30)]),
+        member("2", "乙", [partner("甲", 50), partner("丙", 45)]),
+        member("3", "丙", [partner("甲", 40), partner("乙", 45)]),
+        member("8", "辛", [partner("甲", 30)]),
+    ])
+    assert sorted(sorted(circle["members"]) for circle in with_loner["circles"]) == [["1", "2", "3"], ["8"]]
+
+    # 李 and 林 both talk a lot with 陈 but never with each other, so they don't share a circle.
+    hub = friend_circles([
+        member("1", "陈", [partner("李", 265), partner("林", 243)]),
+        member("2", "李", [partner("陈", 265)]),
+        member("3", "林", [partner("陈", 243), partner("恩", 52)]),
+        member("4", "恩", [partner("林", 52)]),
+    ])
+    assert sorted(sorted(circle["members"]) for circle in hub["circles"]) == [["1", "2"], ["3", "4"]]
     assert "7" not in {row["member_pocket_id"] for row in result["members"]}
     assert {"source": "1", "target": "2", "weight": 50} in result["links"]
     first = next(row for row in result["members"] if row["member_pocket_id"] == "1")
     assert [row["member_pocket_id"] for row in first["partners"]] == ["2", "3", "4"]
+    assert first["closest_teammate"] == 50
+
+    # 左婧媛 counts as TEAM X on the map, so her tie with a TEAM X member counts as a teammate tie.
+    trainee = friend_circles([
+        {**member("1", "左婧媛", [partner("乙", 20)]), "team_name": "预备生"},
+        member("2", "乙", [partner("左婧媛", 20)]),
+    ])
+    zuo = next(row for row in trainee["members"] if row["name"] == "左婧媛")
+    assert zuo["team_name"] == "TEAM X" and zuo["closest_teammate"] == 20
+
+    idft = friend_circles([
+        {**member("1", "林舒晴", [partner("李佳恩", 52)]), "group_name": "IDFT", "team_name": "IDFT"},
+        {**member("2", "李佳恩", [partner("林舒晴", 52)]), "team_name": "TEAM HII"},
+    ])
+    lin = next(row for row in idft["members"] if row["name"] == "林舒晴")
+    assert (lin["group_name"], lin["team_name"], lin["closest_teammate"]) == ("SNH48", "TEAM HII", 52)
 
 
 def test_friend_circles_page_and_api(settings, repository):
