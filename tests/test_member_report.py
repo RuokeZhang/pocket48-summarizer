@@ -355,12 +355,16 @@ def test_scan_member_messages_refreshes_only_recent_months(tmp_path, monkeypatch
     today = datetime.now(CHINA).date()
     since = recent_months_start(today, 2)
     old_row = [ms(2025, 3, 1), "杨晔", "SNH48-杨晔", "TEXT", "很久以前"]
-    stale_row = [ms(today.year, today.month, 1), "杨晔", "SNH48-杨晔", "TEXT", "会被重新下载替换"]
+    deleted_row = [ms(today.year, today.month, 1), "杨晔", "SNH48-杨晔", "TEXT", "存档后来删掉了"]
+    kept_row = [ms(today.year, today.month, 1, 22), "杨晔", "SNH48-杨晔", "TEXT", "还在"]
     store_archive(database, "407126", "nicknames", [])
-    store_archive(database, "407126", "messages", {"rows": [old_row, stale_row], "truncated_months": ["2025-03"]})
+    store_archive(database, "407126", "messages",
+                  {"rows": [old_row, deleted_row, kept_row], "truncated_months": ["2025-03"]})
     requested_windows = []
-    fresh = SimpleNamespace(timestamp_ms=ms(today.year, today.month, 1, 22), room_info=SimpleNamespace(owner_name="杨晔"),
-                            nickname="SNH48-杨晔", msg_type="TEXT", content="新消息")
+    still_there = SimpleNamespace(timestamp_ms=kept_row[0], room_info=SimpleNamespace(owner_name="杨晔"),
+                                  nickname="SNH48-杨晔", msg_type="TEXT", content="还在")
+    new = SimpleNamespace(timestamp_ms=ms(today.year, today.month, 1, 23), room_info=SimpleNamespace(owner_name="杨晔"),
+                          nickname="SNH48-杨晔", msg_type="TEXT", content="新消息")
 
     class FakeMsg48:
         async def user_nicknames(self, uid):
@@ -368,7 +372,7 @@ def test_scan_member_messages_refreshes_only_recent_months(tmp_path, monkeypatch
 
         async def user_messages(self, uid, start_date, end_date):
             requested_windows.append(start_date)
-            return ([fresh], False) if start_date[:7] == today.isoformat()[:7] else ([], False)
+            return ([still_there, new], False) if start_date[:7] == today.isoformat()[:7] else ([], False)
 
     async def no_sleep(seconds):
         return None
@@ -376,12 +380,53 @@ def test_scan_member_messages_refreshes_only_recent_months(tmp_path, monkeypatch
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
     asyncio.run(scan_member_messages(database, FakeMsg48(), YANG_YE, True, recent_months=2))
     stored = load_archive(database, "407126", "messages")
-    # Only the last two months are asked for again; older rows are kept, recent ones replaced.
+    # Only the last two months are asked for again. Nothing stored is lost, not even a message
+    # the archive has since deleted, and a message downloaded twice is kept once.
     assert requested_windows[0] == since.isoformat()
-    assert [row[4] for row in stored["rows"]] == ["很久以前", "新消息"]
+    assert [row[4] for row in stored["rows"]] == ["很久以前", "存档后来删掉了", "还在", "新消息"]
     assert stored["truncated_months"] == ["2025-03"]
 
 
+def test_scan_member_room_never_lowers_a_stored_count(tmp_path, monkeypatch):
+    from pocket48_summarizer.member_report import load_archive, scan_member_room, store_archive
+
+    database = Database(tmp_path / "archive.sqlite3")
+    database.initialize()
+    today = datetime.now(CHINA).date()
+    month = today.isoformat()[:7]
+    store_archive(database, "407126", "room_fans", {
+        "fans_by_month": {"2025-01": {"9": ["老粉", 4]}, month: {"9": ["老粉", 5], "8": ["路人", 1]}},
+        "gifts_by_month": {}, "truncated_days": []})
+    fan = SimpleNamespace(timestamp_ms=ms(today.year, today.month, 1), user_id="9", nickname="老粉新名",
+                          msg_type="TEXT", content="在吗")
+    newcomer = SimpleNamespace(timestamp_ms=ms(today.year, today.month, 1), user_id="7", nickname="新粉",
+                               msg_type="TEXT", content="第一次来")
+
+    class FakeMsg48:
+        async def room_messages(self, server_id, start, end, limit):
+            rows = [fan, fan, newcomer] if start[:7] == month else []
+            return (rows[:limit], len(rows))
+
+    uploads = []
+
+    class FakeOSS:
+        async def upload(self, path, key):
+            uploads.append(key)
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    settings = SimpleNamespace(aliyun_oss_prefix="p48", data_dir=tmp_path)
+    (tmp_path / "tmp").mkdir()
+    asyncio.run(scan_member_room(settings, database, FakeMsg48(), FakeOSS(), YANG_YE, 1, set(),
+                                 since=recent_months_start(today, 1)))
+    fans = load_archive(database, "407126", "room_fans")["fans_by_month"]
+    # 老粉 had 5 stored and 2 now: the higher count stays. 路人's deleted message still counts.
+    assert fans[month] == {"9": ["老粉新名", 5], "8": ["路人", 1], "7": ["新粉", 1]}
+    assert fans["2025-01"] == {"9": ["老粉", 4]}
+    # The earlier raw month in OSS is not overwritten.
+    assert uploads == [f"p48/member-archive/rooms/407126/{month}-{today.isoformat()}.json.gz"]
 def partner(name, total):
     return {"name": name, "total": total, "room_to": total, "room_from": 0, "danmaku_to": 0, "danmaku_from": 0,
             "mention": 0}

@@ -842,14 +842,16 @@ async def scan_member_messages(
         truncated_months = []
         today = datetime.now(CHINA).date()
         since = ARCHIVE_START
-        if recent_months and stored is not None:
-            since = recent_months_start(today, recent_months)
-            since_ms = int(datetime(since.year, since.month, 1, tzinfo=CHINA).timestamp() * 1000)
-            rows = [row for row in stored["rows"] if row[0] < since_ms]
-            truncated_months = [month for month in stored["truncated_months"] if month < since.isoformat()[:7]]
+        if stored is not None:
+            # Keep every stored row, including ones the archive has since deleted; new
+            # downloads are only added. Re-downloaded rows are dropped as duplicates below.
+            rows = list(stored["rows"])
+            truncated_months = list(stored["truncated_months"])
+            if recent_months:
+                since = recent_months_start(today, recent_months)
         for start_date, end_date in month_windows(since, today):
             messages, truncated = await msg48.user_messages(member_id, start_date, end_date)
-            if truncated:
+            if truncated and start_date[:7] not in truncated_months:
                 truncated_months.append(start_date[:7])
             rows.extend(
                 [message.timestamp_ms, message.room_info.owner_name, message.nickname,
@@ -857,6 +859,7 @@ async def scan_member_messages(
                 for message in messages
             )
             await asyncio.sleep(1)
+        rows = [list(row) for row in dict.fromkeys(tuple(row) for row in rows)]
         rows.sort(key=lambda row: row[0])
         store_archive(database, member_id, "messages",
                       {"rows": rows, "truncated_months": truncated_months})
@@ -947,21 +950,23 @@ async def scan_member_room(
 ) -> None:
     """Every fan text in the member's room. Raw rows go to private OSS one
     month at a time (the local disk is small); only per-fan counts stay here.
-    With `since`, only months from then on are re-downloaded; earlier months are kept."""
-    fans: dict[str, dict[str, list]] = {}
-    gifts: dict[str, dict[str, list]] = {}
-    truncated_days: list[str] = []
-    stored = load_archive(database, member.pocket_id, "room_fans") if since else None
-    if stored:
-        since_month = since.isoformat()[:7]
-        fans = {month: counts for month, counts in stored["fans_by_month"].items() if month < since_month}
-        gifts = {month: counts for month, counts in stored["gifts_by_month"].items() if month < since_month}
-        truncated_days = [day for day in stored["truncated_days"] if day < since.isoformat()]
+    With `since`, only months from then on are re-downloaded; earlier months are kept.
+    A re-downloaded month never lowers a stored count, so messages the archive deleted
+    later still count, and its raw rows go to a new OSS object beside the earlier one."""
+    stored = load_archive(database, member.pocket_id, "room_fans")
+    fans: dict[str, dict[str, list]] = stored["fans_by_month"] if stored else {}
+    gifts: dict[str, dict[str, list]] = stored["gifts_by_month"] if stored else {}
+    truncated_days: list[str] = list(stored["truncated_days"]) if stored else []
     prefix = settings.aliyun_oss_prefix.strip("/")
-    for start_date, end_date in month_windows(since if stored else ARCHIVE_START, datetime.now(CHINA).date()):
+    downloaded_on = datetime.now(CHINA).date().isoformat()
+    for start_date, end_date in month_windows(since if stored and since else ARCHIVE_START, datetime.now(CHINA).date()):
+        month_fans: dict[str, list] = {}
+        month_gifts: dict[str, list] = {}
         messages: list = []
+        month_truncated: list[str] = []
         await fetch_room_window(msg48, server_id, date.fromisoformat(start_date),
-                                date.fromisoformat(end_date), messages, truncated_days)
+                                date.fromisoformat(end_date), messages, month_truncated)
+        truncated_days.extend(day for day in month_truncated if day not in truncated_days)
         if not messages:
             continue
         path = settings.data_dir / "tmp" / f"room-{member.pocket_id}-{start_date[:7]}.json.gz"
@@ -969,24 +974,33 @@ async def scan_member_room(
             [[message.timestamp_ms, message.user_id, message.nickname, message.msg_type, message.content]
              for message in messages], ensure_ascii=False).encode()))
         try:
-            await oss.upload(path, f"{prefix}/member-archive/rooms/{member.pocket_id}/{start_date[:7]}.json.gz")
+            object_name = f"{start_date[:7]}.json.gz" if not stored else f"{start_date[:7]}-{downloaded_on}.json.gz"
+            await oss.upload(path, f"{prefix}/member-archive/rooms/{member.pocket_id}/{object_name}")
         finally:
             path.unlink(missing_ok=True)
         for message in messages:
             if message.user_id in member_ids:
                 continue
-            month = china_time(message.timestamp_ms).strftime("%Y-%m")
             if message.msg_type == "GIFT_TEXT":
                 gift = room_gift(RoomMessage(message.timestamp_ms, "", message.nickname, message.msg_type,
                                              message.content))
                 if gift:
-                    entry = gifts.setdefault(month, {}).setdefault(message.user_id, [message.nickname, {}])
+                    entry = month_gifts.setdefault(message.user_id, [message.nickname, {}])
                     entry[0] = message.nickname or entry[0]
                     entry[1][gift[0]] = entry[1].get(gift[0], 0) + gift[1]
                 continue
-            entry = fans.setdefault(month, {}).setdefault(message.user_id, [message.nickname, 0])
+            entry = month_fans.setdefault(message.user_id, [message.nickname, 0])
             entry[0] = message.nickname or entry[0]
             entry[1] += 1
+        month = start_date[:7]
+        for user_id, (nickname, count) in month_fans.items():
+            entry = fans.setdefault(month, {}).setdefault(user_id, [nickname, 0])
+            entry[0], entry[1] = nickname or entry[0], max(entry[1], count)
+        for user_id, (nickname, gift_counts) in month_gifts.items():
+            entry = gifts.setdefault(month, {}).setdefault(user_id, [nickname, {}])
+            entry[0] = nickname or entry[0]
+            for item_name, count in gift_counts.items():
+                entry[1][item_name] = max(entry[1].get(item_name, 0), count)
     store_archive(database, member.pocket_id, "room_fans",
                   {"fans_by_month": fans, "gifts_by_month": gifts, "truncated_days": truncated_days})
     total = sum(entry[1] for month in fans.values() for entry in month.values())
