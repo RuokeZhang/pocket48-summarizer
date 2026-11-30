@@ -2584,15 +2584,19 @@ async def member_report_avatar(request: Request, pocket_id: str) -> Response:
     )
 
 
+ADMIN_REPORTS_PAGE_SIZE = 500
+
+
 @router.get("/admin/reports", response_class=HTMLResponse)
-async def annual_report_admin_page(request: Request) -> Response:
+async def annual_report_admin_page(request: Request, page: int = 1) -> Response:
     context = require_admin(request)
-    jobs = request.app.state.annual_reports.recent_jobs()
-    today = china_datetime(datetime.now(UTC).isoformat()).date()
-    created_days = [china_datetime(job["created_at"]).date() for job in jobs]
-    member_counts: dict[str, int] = {}
-    for job in jobs:
-        member_counts[job["member_name"]] = member_counts.get(job["member_name"], 0) + 1
+    annual_reports = request.app.state.annual_reports
+    today_start = china_datetime(datetime.now(UTC).isoformat()).replace(hour=0, minute=0, second=0, microsecond=0)
+    stats = annual_reports.job_stats(
+        today_start.astimezone(UTC).isoformat(), (today_start - timedelta(days=6)).astimezone(UTC).isoformat())
+    page_count = max(1, -(-stats["total"] // ADMIN_REPORTS_PAGE_SIZE))
+    page = min(max(page, 1), page_count)
+    jobs = annual_reports.recent_jobs(ADMIN_REPORTS_PAGE_SIZE, (page - 1) * ADMIN_REPORTS_PAGE_SIZE)
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="admin_reports.html",
@@ -2600,10 +2604,13 @@ async def annual_report_admin_page(request: Request) -> Response:
             "current_user": context.user,
             "csrf_token": context.csrf_token,
             "jobs": jobs,
-            "today_count": sum(day == today for day in created_days),
-            "week_count": sum((today - day).days < 7 for day in created_days),
-            "failed_count": sum(job["status"] == "failed" for job in jobs),
-            "top_members": sorted(member_counts.items(), key=lambda item: -item[1])[:8],
+            "total_count": stats["total"],
+            "today_count": stats["today"],
+            "week_count": stats["week"],
+            "failed_count": stats["failed"],
+            "top_members": stats["top_members"],
+            "page": page,
+            "page_count": page_count,
             "format_time": lambda value: format_china_time(value) if value else "—",
         },
     )

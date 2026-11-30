@@ -261,7 +261,28 @@ class AnnualReportRepository:
                 (code, message, _now().isoformat(), job_id),
             )
 
-    def recent_jobs(self, limit: int = 2000) -> list[dict]:
+    def job_stats(self, today_start: str, week_start: str) -> dict:
+        """Counts over every stored job, not just the page being shown. Times are UTC ISO strings."""
+        with self.database.connect() as connection:
+            totals = connection.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(created_at >= ?), 0) AS today,
+                       COALESCE(SUM(created_at >= ?), 0) AS week,
+                       COALESCE(SUM(status = 'failed'), 0) AS failed
+                FROM annual_report_jobs
+                """,
+                (today_start, week_start),
+            ).fetchone()
+            top_members = connection.execute(
+                """
+                SELECT member_name, COUNT(*) AS count FROM annual_report_jobs
+                GROUP BY member_name ORDER BY count DESC, member_name LIMIT 8
+                """
+            ).fetchall()
+        return {**dict(totals), "top_members": [(row["member_name"], row["count"]) for row in top_members]}
+
+    def recent_jobs(self, limit: int = 500, offset: int = 0) -> list[dict]:
         """Admin view of recent reports. UIDs are already cleared and requester
         IPs are only stored as salted hashes, so neither is shown."""
         with self.database.connect() as connection:
@@ -274,9 +295,9 @@ class AnnualReportRepository:
                        json_extract(result_json, '$.totals.room') AS room
                 FROM annual_report_jobs
                 ORDER BY created_at DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (limit,),
+                (limit, offset),
             ).fetchall()
         jobs = []
         for row in rows:

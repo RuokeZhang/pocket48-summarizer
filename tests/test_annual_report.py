@@ -519,3 +519,15 @@ def test_admin_report_history_is_admin_only(settings, repository, reports):
     assert "公开存档里没有找到这个账号" in page.text
     assert f"/report?job={job.id}" in page.text
     assert 'href="/admin/reports"' in page.text
+
+
+def test_admin_report_stats_cover_every_job_and_the_list_pages(reports):
+    for uid in range(3):
+        reports.enqueue(uid=str(uid), member=MEMBER, scope="2026", extra_nicknames=[], requester=str(uid))
+    stats = reports.job_stats("2000-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00")
+    assert (stats["total"], stats["today"], stats["week"], stats["failed"]) == (3, 3, 3, 0)
+    assert stats["top_members"] == [(MEMBER.name, 3)]
+    assert reports.job_stats("2999-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")["today"] == 0
+    first_page, second_page = reports.recent_jobs(2, 0), reports.recent_jobs(2, 2)
+    assert (len(first_page), len(second_page)) == (2, 1)
+    assert not {job["id"] for job in first_page} & {job["id"] for job in second_page}
