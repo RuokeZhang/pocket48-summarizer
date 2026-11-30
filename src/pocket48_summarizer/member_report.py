@@ -519,7 +519,9 @@ def interaction_rankings(interactions: dict[str, dict[str, dict[str, Counter]]],
     return boards
 
 
-FRIEND_CIRCLE_MIN_TIE = 5
+FRIEND_CIRCLE_MIN_TIE = 15
+# A member left alone joins a circle where she has at least two ties of this many interactions.
+FRIEND_CIRCLE_JOIN_TIE = 10
 # A teammate she interacted with this many times or more counts as fully close in her team score.
 FRIEND_CIRCLE_FULL_TEAM_TIE = 30
 # Pairs the site owner knows belong in one circle; they are joined before any other merge.
@@ -593,7 +595,7 @@ def friend_circles(members: list[dict]) -> dict:
             continue
         ties_by_circle: dict[str, list[int]] = defaultdict(list)
         for other_id, weight in neighbours[member_id].items():
-            if weight >= FRIEND_CIRCLE_MIN_TIE and circle_of[other_id] != circle_of[member_id]:
+            if weight >= FRIEND_CIRCLE_JOIN_TIE and circle_of[other_id] != circle_of[member_id]:
                 ties_by_circle[circle_of[other_id]].append(weight)
         candidates = [(sum(ties), circle) for circle, ties in ties_by_circle.items()
                       if len(ties) >= 2 and len(circle_members[circle]) > 1]

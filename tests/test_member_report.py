@@ -517,7 +517,7 @@ def test_friend_circles_team_score_rewards_ties_with_the_whole_team():
 
 def test_friend_circles_page_and_api(settings, repository):
     with repository.database.connect() as connection:
-        for pocket_id, name, partners in (("1", "甲", [partner("乙", 5)]), ("2", "乙", [partner("甲", 5)])):
+        for pocket_id, name, partners in (("1", "甲", [partner("乙", 20)]), ("2", "乙", [partner("甲", 20)])):
             result = {"kind": "member", "member_name": name, "group_name": "SNH48", "team_name": "TEAM X",
                       "partners": partners, "pair_stories": {"2": "常一起练舞"} if pocket_id == "1" else {}}
             connection.execute("INSERT INTO member_reports VALUES (?, '2026', ?, ?, '2026-11-30')",
