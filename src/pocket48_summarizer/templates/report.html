@@ -2,7 +2,7 @@
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
   <script defer src="{{ url_for('static', path='/report.js') }}?v=20261130-1"></script>
-  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-20"></script>{% endif %}
+  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-21"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <section class="report-page">
@@ -118,6 +118,7 @@
     <button type="button" data-zoom="in" aria-label="放大">＋</button>
     <button type="button" data-zoom="out" aria-label="缩小">－</button>
     <button type="button" data-zoom="reset">看全部</button>
+    <button type="button" class="circle-picker-toggle" data-picker-toggle>找成员</button>
   </div>
   <div class="circle-stage">
     <div class="circle-rotate-overlay" aria-hidden="true"><span>⟳</span>请把手机横过来，全屏看好友圈</div>

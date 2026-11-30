@@ -3376,6 +3376,8 @@ code { color: #d4c8ff; }
 .circle-panel ol { margin: 0; padding: 0; list-style: none; }
 .circle-panel li { padding: 8px 0; border-bottom: 1px solid #2b303d; }
 .circle-partner-head { display: flex; justify-content: space-between; gap: 10px; }
+.circle-partner-head button { flex: 0 0 auto; }
+.circle-partner-head span { min-width: 0; white-space: normal; }
 .circle-story { position: relative; margin: 6px 0 2px; padding: 6px 10px 6px 26px; border-left: 2px solid #ff6b5b; border-radius: 0 8px 8px 0; background: linear-gradient(90deg, rgba(255, 107, 91, 0.12), rgba(255, 255, 255, 0.02)); color: #e3deec; font-size: 13px; line-height: 1.55; }
 .circle-story::before { content: "「"; position: absolute; top: 4px; left: 8px; color: #ff6b5b; font-size: 16px; }
 .circle-story:empty { display: none; }
@@ -3405,6 +3407,7 @@ code { color: #d4c8ff; }
 .circle-picker button > span:last-child { max-width: 58px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .circle-node:focus { outline: none; }
 .circle-rotate-overlay { display: none; }
+.circle-picker-toggle { display: none; }
 @media (max-width: 640px) and (orientation: portrait) {
   .circle-rotate-overlay { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border-radius: 12px; background: rgba(15, 16, 24, 0.82); color: #f0edf5; font-size: 16px; font-weight: 700; text-align: center; }
   .circle-rotate-overlay span { font-size: 40px; color: #ff8bad; }
@@ -3414,9 +3417,13 @@ code { color: #d4c8ff; }
   body:has(.circle-stage) { overflow: hidden; }
   .circle-stage { position: fixed; inset: 0; z-index: 40; background: #1b1c27; }
   .circle-map { height: 100vh; height: 100dvh; border: 0; border-radius: 0; }
-  .circle-toolbar { position: fixed; top: 8px; left: 8px; z-index: 41; flex-wrap: nowrap; width: min(380px, 50vw); margin: 0; }
-  .circle-toolbar #circle-search { flex: 1 1 auto; padding: 6px 10px; }
+  .circle-toolbar { position: fixed; top: 8px; left: 8px; z-index: 41; flex-wrap: nowrap; width: auto; max-width: calc(100vw - 264px); margin: 0; }
+  .circle-toolbar #circle-search { flex: 0 1 150px; padding: 6px 10px; }
   .circle-toolbar button { padding: 6px 10px; }
   .circle-panel { position: absolute; top: 8px; right: 8px; bottom: auto; left: auto; width: 240px; max-height: calc(100% - 16px); padding: 10px 12px; border-radius: 12px; font-size: 13px; }
   .circle-panel h2 { font-size: 18px; }
+  /* The avatar picker sits below the map, out of reach in full screen, so 找成员 opens it over the map. */
+  .circle-toolbar .circle-picker-toggle { display: inline-block; }
+  .circle-picker-wrap { display: none; }
+  body.circle-picker-open .circle-picker-wrap { display: block; position: fixed; top: 52px; bottom: 8px; left: 8px; z-index: 42; width: min(460px, 62vw); margin: 0; padding: 10px 12px; overflow-y: auto; background: rgba(21, 24, 33, 0.97); border: 1px solid #2b303d; border-radius: 12px; }
 }

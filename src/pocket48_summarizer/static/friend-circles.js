@@ -318,6 +318,7 @@
     };
 
     const focus = (memberId) => {
+      focusedId = memberId;
       const member = members.get(memberId);
       const partnerIds = new Set(member.partners.map((partner) => partner.member_pocket_id).filter((id) => members.has(id)));
       svg.classList.add("is-focused");
@@ -412,8 +413,22 @@
     picker.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-member]");
       if (!button) return;
+      // On a phone held sideways the picker floats over the full-screen map; close it to show the circle.
+      document.body.classList.remove("circle-picker-open");
       focus(button.dataset.member);
       if (getComputedStyle(panel).position !== "fixed") svg.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    document.querySelector("[data-picker-toggle]").addEventListener("click", () => {
+      document.body.classList.toggle("circle-picker-open");
+    });
+    // Picking someone with the phone upright and then turning it should still land on her circle.
+    let focusedId = null;
+    let resizeTimer = 0;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (focusedId && !panel.hidden) focus(focusedId);
+      }, 200);
     });
 
     panel.addEventListener("click", (event) => {
