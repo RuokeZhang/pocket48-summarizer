@@ -1,8 +1,10 @@
+import asyncio
 import base64
 import io
 import json
 from collections import Counter
 from datetime import date, datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -11,6 +13,7 @@ from PIL import Image
 from pocket48_summarizer.annual_report import ReportMember
 from pocket48_summarizer.annual_report_stats import AliasWindow, RoomMessage
 from pocket48_summarizer.app import create_app
+from pocket48_summarizer.db import Database
 from pocket48_summarizer.member_report import (
     add_intimacy,
     add_mood_percentiles,
@@ -20,10 +23,14 @@ from pocket48_summarizer.member_report import (
     build_member_report,
     duration_seconds,
     fan_identities,
+    friend_circles,
     interaction_rankings,
     live_aggregate,
     member_danmaku_visits,
     month_windows,
+    recent_months_start,
+    scan_member_messages,
+    own_room_messages,
     same_day_last_year,
     score_catchphrases,
 )
@@ -61,6 +68,18 @@ def test_fan_identities_merge_a_renamed_fan_but_not_a_shared_nickname():
     assert newest_name["9"] == "财财呀"
     # Two different accounts once used "路人", so it is not merged into either.
     assert "路人" not in account_by_name
+
+
+def test_own_room_messages_claims_an_unnamed_busiest_room():
+    messages = [
+        RoomMessage(ms(2026, 4, 18), "未知房间", "SNH48-张婷婷", "TEXT", "早"),
+        RoomMessage(ms(2026, 4, 19), "未知房间", "SNH48-张婷婷", "TEXT", "晚安"),
+        RoomMessage(ms(2026, 4, 20), "曹可甜", "SNH48-张婷婷", "TEXT", "来串门"),
+    ]
+    owners = [message.room_owner for message in own_room_messages("张婷婷", messages, {"张婷婷", "曹可甜"})]
+    assert owners == ["张婷婷", "张婷婷", "曹可甜"]
+    visiting = [RoomMessage(ms(2026, 4, 18), "曹可甜", "SNH48-张婷婷", "TEXT", "来串门")]
+    assert own_room_messages("张婷婷", visiting, {"张婷婷", "曹可甜"}) == visiting
 
 
 def test_live_aggregate_counts_speech_and_gifts():
@@ -320,3 +339,86 @@ def test_member_report_page_and_api(settings, repository):
         assert client.get("/api/member-reports/407126").json()["member_name"] == "杨晔"
         assert client.get("/api/member-reports/1").status_code == 404
         assert client.get("/report/member/1").status_code == 404
+
+
+def test_recent_months_start():
+    assert recent_months_start(date(2026, 11, 30), 2) == date(2026, 10, 1)
+    assert recent_months_start(date(2026, 1, 5), 2) == date(2025, 12, 1)
+    assert recent_months_start(date(2026, 1, 5), 1) == date(2026, 1, 1)
+
+
+def test_scan_member_messages_refreshes_only_recent_months(tmp_path, monkeypatch):
+    from pocket48_summarizer.member_report import load_archive, store_archive
+
+    database = Database(tmp_path / "archive.sqlite3")
+    database.initialize()
+    today = datetime.now(CHINA).date()
+    since = recent_months_start(today, 2)
+    old_row = [ms(2025, 3, 1), "杨晔", "SNH48-杨晔", "TEXT", "很久以前"]
+    stale_row = [ms(today.year, today.month, 1), "杨晔", "SNH48-杨晔", "TEXT", "会被重新下载替换"]
+    store_archive(database, "407126", "nicknames", [])
+    store_archive(database, "407126", "messages", {"rows": [old_row, stale_row], "truncated_months": ["2025-03"]})
+    requested_windows = []
+    fresh = SimpleNamespace(timestamp_ms=ms(today.year, today.month, 1, 22), room_info=SimpleNamespace(owner_name="杨晔"),
+                            nickname="SNH48-杨晔", msg_type="TEXT", content="新消息")
+
+    class FakeMsg48:
+        async def user_nicknames(self, uid):
+            return []
+
+        async def user_messages(self, uid, start_date, end_date):
+            requested_windows.append(start_date)
+            return ([fresh], False) if start_date[:7] == today.isoformat()[:7] else ([], False)
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    asyncio.run(scan_member_messages(database, FakeMsg48(), YANG_YE, True, recent_months=2))
+    stored = load_archive(database, "407126", "messages")
+    # Only the last two months are asked for again; older rows are kept, recent ones replaced.
+    assert requested_windows[0] == since.isoformat()
+    assert [row[4] for row in stored["rows"]] == ["很久以前", "新消息"]
+    assert stored["truncated_months"] == ["2025-03"]
+
+
+def partner(name, total):
+    return {"name": name, "total": total, "room_to": total, "room_from": 0, "danmaku_to": 0, "danmaku_from": 0,
+            "mention": 0}
+
+
+def test_friend_circles_groups_members_who_interact_with_each_other():
+    def member(pocket_id, name, partners):
+        return {"member_pocket_id": pocket_id, "name": name, "group_name": "SNH48", "team_name": "TEAM X",
+                "partners": partners}
+
+    result = friend_circles([
+        member("1", "甲", [partner("乙", 50), partner("丙", 40), partner("丁", 1)]),
+        member("2", "乙", [partner("甲", 50), partner("丙", 45)]),
+        member("3", "丙", [partner("甲", 40), partner("乙", 45)]),
+        member("4", "丁", [partner("戊", 60), partner("己", 55), partner("甲", 1)]),
+        member("5", "戊", [partner("丁", 60), partner("己", 50)]),
+        member("6", "己", [partner("丁", 55), partner("戊", 50), partner("离团成员", 99)]),
+        member("7", "庚", []),
+    ])
+    circles = [sorted(circle["members"]) for circle in result["circles"]]
+    assert sorted(circles) == [["1", "2", "3"], ["4", "5", "6"]]
+    assert "7" not in {row["member_pocket_id"] for row in result["members"]}
+    assert {"source": "1", "target": "2", "weight": 50} in result["links"]
+    first = next(row for row in result["members"] if row["member_pocket_id"] == "1")
+    assert [row["member_pocket_id"] for row in first["partners"]] == ["2", "3", "4"]
+
+
+def test_friend_circles_page_and_api(settings, repository):
+    with repository.database.connect() as connection:
+        for pocket_id, name, partners in (("1", "甲", [partner("乙", 5)]), ("2", "乙", [partner("甲", 5)])):
+            result = {"kind": "member", "member_name": name, "group_name": "SNH48", "team_name": "TEAM X",
+                      "partners": partners}
+            connection.execute("INSERT INTO member_reports VALUES (?, '2026', ?, ?, '2026-11-30')",
+                               (pocket_id, name, json.dumps(result, ensure_ascii=False)))
+    app = create_app(settings, ApplicationServices(repository=repository))
+    with TestClient(app) as client:
+        page = client.get("/report/circles").text
+        assert 'href="/report/circles" class="is-active"' in page and "friend-circles.js" in page
+        data = client.get("/api/friend-circles").json()
+    assert [circle["members"] for circle in data["circles"]] in ([["1", "2"]], [["2", "1"]])

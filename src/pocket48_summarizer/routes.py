@@ -56,6 +56,7 @@ from .media.overlays import (
     normalize_ai_cover_layout_style,
     normalize_ai_cover_title,
 )
+from .member_report import friend_circles
 from .models import (
     AICoverLayoutStyle,
     AICoverAssetRecord,
@@ -2529,6 +2530,27 @@ async def interaction_rankings_page(request: Request) -> Response:
                                     if report["has_avatar"]},
         },
     )
+
+
+@router.get("/report/circles", response_class=HTMLResponse)
+async def friend_circles_page(request: Request) -> Response:
+    context = optional_auth(request)
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="report.html",
+        context={
+            "current_user": context.user if context else None,
+            "csrf_token": context.csrf_token if context else "",
+            "report_tab": "circles",
+        },
+    )
+
+
+@router.get("/api/friend-circles")
+async def friend_circles_data(request: Request) -> Response:
+    circles = friend_circles(request.app.state.annual_reports.member_partner_lists())
+    return Response(json.dumps(circles, ensure_ascii=False), media_type="application/json",
+                    headers={"Cache-Control": "public, max-age=300"})
 
 
 @router.get("/report/member/{pocket_id}", response_class=HTMLResponse)

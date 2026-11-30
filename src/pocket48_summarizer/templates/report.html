@@ -2,6 +2,7 @@
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
   <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-28"></script>
+  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-2"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <section class="report-page">
@@ -11,6 +12,7 @@
     <a href="/report"{% if report_tab == "fan" %} class="is-active" aria-current="page"{% endif %}>粉丝版</a>
     <a href="/report/election"{% if report_tab == "election" %} class="is-active" aria-current="page"{% endif %}>总选分析</a>
     <a href="/report/interactions"{% if report_tab == "interactions" %} class="is-active" aria-current="page"{% endif %}>互动排行</a>
+    <a href="/report/circles"{% if report_tab == "circles" %} class="is-active" aria-current="page"{% endif %}>好友圈</a>
   </nav>
 {% endif %}
 {% if member_report %}
@@ -106,6 +108,24 @@
     </div>
     <p class="report-hint">统计 {{ interactions.year }} 年 1 月 1 日到 {{ interactions.data_end }}，只包含已收录的 {{ interactions.members_scanned }} / {{ interactions.members_total }} 位在团成员。直播弹幕按成员用过的昵称在对应时间段内匹配，房间留言按账号匹配，可能有遗漏；“位成员”是和多少位不同的成员有过这种互动。数据来自口袋48公开回放弹幕和 msg48.org 公开房间存档。</p>
   {% endif %}
+{% elif report_tab == "circles" %}
+  <div class="report-intro">
+    <h1>好友圈</h1>
+    <p>两位成员互相去房间留言、去直播间发弹幕越多，连线越粗。经常互动的一群人会围成一个圈。滚轮或双指缩放，拖动平移；点一位成员，看她最亲近的好友。</p>
+  </div>
+  <div class="circle-toolbar">
+    <input id="circle-search" type="search" list="circle-member-names" placeholder="搜索成员" aria-label="搜索成员">
+    <datalist id="circle-member-names"></datalist>
+    <button type="button" data-zoom="in" aria-label="放大">＋</button>
+    <button type="button" data-zoom="out" aria-label="缩小">－</button>
+    <button type="button" data-zoom="reset">看全部</button>
+  </div>
+  <div class="circle-stage">
+    <svg id="circle-map" class="circle-map" role="img" aria-label="成员好友圈关系图"></svg>
+    <aside id="circle-panel" class="circle-panel" hidden></aside>
+  </div>
+  <p id="circle-status" class="report-hint">正在读取好友圈……</p>
+  <p class="report-hint">统计 2026 年 1 月 1 日至今，每位成员只取互动最多的 10 位成员。圈是按互动多少自动分出来的，不代表真实的私下关系；直播弹幕按成员用过的昵称匹配，房间留言按账号匹配，可能有遗漏。数据来自口袋48公开回放弹幕和 msg48.org 公开房间存档。</p>
 {% elif report_tab == "election" %}
   {% macro reading(correlation, higher, lower) %}{% if correlation.p < 0.05 %}{{ higher if correlation.rho > 0 else lower }}{% else %}看不出明显关系{% endif %}{% endmacro %}
   {% macro correlation_table(correlations, higher, lower) %}

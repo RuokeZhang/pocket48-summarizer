@@ -437,6 +437,21 @@ class AnnualReportRepository:
             row = connection.execute("SELECT result_json FROM election_analysis").fetchone()
         return json.loads(row["result_json"]) if row else None
 
+    def member_partner_lists(self) -> list[dict]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT member_pocket_id, member_name AS name,
+                       json_extract(result_json, '$.group_name') AS group_name,
+                       json_extract(result_json, '$.team_name') AS team_name,
+                       json_extract(result_json, '$.partners') AS partners,
+                       json_extract(result_json, '$.member_avatar') IS NOT NULL AS has_avatar
+                FROM member_reports WHERE scope = '2026'
+                """
+            ).fetchall()
+        return [{**dict(row), "partners": json.loads(row["partners"] or "[]"), "has_avatar": bool(row["has_avatar"])}
+                for row in rows]
+
     def member_report_list(self) -> list[dict]:
         with self.database.connect() as connection:
             rows = connection.execute(

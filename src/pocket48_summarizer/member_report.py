@@ -519,6 +519,84 @@ def interaction_rankings(interactions: dict[str, dict[str, dict[str, Counter]]],
     return boards
 
 
+FRIEND_CIRCLE_MAX_PASSES = 20
+
+
+def friend_circles(members: list[dict]) -> dict:
+    """Group members who interact with each other a lot into circles.
+    members: [{"member_pocket_id", "name", "group_name", "team_name", "partners", "has_avatar"}], where partners are a
+    member report's top partners and each partner's "total" counts both directions.
+    Circles are found by moving each member to the neighbouring circle that raises modularity most
+    (the first phase of the Louvain method), repeated until nobody moves."""
+    names = Counter(member["name"] for member in members)
+    id_by_name = {member["name"]: member["member_pocket_id"] for member in members if names[member["name"]] == 1}
+    weights: dict[tuple[str, str], int] = {}
+    partner_lists: dict[str, list[dict]] = {}
+    for member in members:
+        member_id = member["member_pocket_id"]
+        partner_lists[member_id] = []
+        for partner in member["partners"] or []:
+            partner_id = id_by_name.get(partner["name"])
+            if not partner_id or partner_id == member_id or not partner["total"]:
+                continue
+            partner_lists[member_id].append({
+                "member_pocket_id": partner_id, "total": partner["total"],
+                **{metric: partner[metric] for metric in ("room_to", "room_from", "danmaku_to", "danmaku_from", "mention")},
+            })
+            pair = tuple(sorted((member_id, partner_id)))
+            weights[pair] = max(weights.get(pair, 0), partner["total"])
+
+    neighbours: dict[str, dict[str, int]] = defaultdict(dict)
+    for (first_id, second_id), weight in weights.items():
+        neighbours[first_id][second_id] = weight
+        neighbours[second_id][first_id] = weight
+    twice_total_weight = 2 * sum(weights.values())
+    strength = {member_id: sum(links.values()) for member_id, links in neighbours.items()}
+    circle_of = {member_id: member_id for member_id in neighbours}
+    circle_strength = dict(strength)
+    for _ in range(FRIEND_CIRCLE_MAX_PASSES):
+        moved = False
+        for member_id in sorted(neighbours):
+            current_circle = circle_of[member_id]
+            circle_strength[current_circle] -= strength[member_id]
+            weight_to_circle: Counter = Counter()
+            for other_id, weight in neighbours[member_id].items():
+                weight_to_circle[circle_of[other_id]] += weight
+
+            def gain(circle: str) -> float:
+                return weight_to_circle[circle] - strength[member_id] * circle_strength[circle] / twice_total_weight
+
+            best_circle = current_circle
+            for circle in sorted(weight_to_circle):
+                if gain(circle) > gain(best_circle):
+                    best_circle = circle
+            circle_of[member_id] = best_circle
+            circle_strength[best_circle] += strength[member_id]
+            moved = moved or best_circle != current_circle
+        if not moved:
+            break
+
+    circle_members: dict[str, list[str]] = defaultdict(list)
+    for member_id, circle in circle_of.items():
+        circle_members[circle].append(member_id)
+    circles = sorted((sorted(member_ids, key=lambda member_id: -strength[member_id])
+                      for member_ids in circle_members.values()), key=lambda member_ids: (-len(member_ids), member_ids[0]))
+    circle_index = {member_id: index for index, member_ids in enumerate(circles) for member_id in member_ids}
+    return {
+        "members": [
+            {"member_pocket_id": member["member_pocket_id"], "name": member["name"],
+             "group_name": member["group_name"], "team_name": member["team_name"],
+             "has_avatar": member.get("has_avatar", False),
+             "circle": circle_index[member["member_pocket_id"]], "strength": strength[member["member_pocket_id"]],
+             "partners": partner_lists[member["member_pocket_id"]]}
+            for member in members if member["member_pocket_id"] in circle_index
+        ],
+        "links": [{"source": first_id, "target": second_id, "weight": weight}
+                  for (first_id, second_id), weight in sorted(weights.items())],
+        "circles": [{"members": member_ids} for member_ids in circles],
+    }
+
+
 def build_member_report(
     *,
     member: ReportMember,
@@ -740,21 +818,36 @@ def add_mood_percentiles(reports: list[dict]) -> None:
                     if others else None)
 
 
+def recent_months_start(today: date, months: int) -> date:
+    """The first day of the month `months - 1` months before today's month."""
+    month_index = today.year * 12 + today.month - 1 - (months - 1)
+    return date(month_index // 12, month_index % 12 + 1, 1)
+
+
 async def scan_member_messages(
-    database: Database, msg48: Msg48Client, member: ReportMember, refresh: bool
+    database: Database, msg48: Msg48Client, member: ReportMember, refresh: bool,
+    recent_months: int | None = None,
 ) -> None:
-    """Historical nicknames and the member's own archived room messages."""
+    """Historical nicknames and the member's own archived room messages. With recent_months,
+    a refresh re-downloads only those last months and keeps the older rows already stored."""
     member_id = member.pocket_id
     if refresh or load_archive(database, member_id, "nicknames") is None:
         nicknames = await msg48.user_nicknames(member_id)
         store_archive(database, member_id, "nicknames",
                       [[item.nickname, item.first_used_ms] for item in nicknames])
 
-    if refresh or load_archive(database, member_id, "messages") is None:
+    stored = load_archive(database, member_id, "messages")
+    if refresh or stored is None:
         rows = []
         truncated_months = []
         today = datetime.now(CHINA).date()
-        for start_date, end_date in month_windows(ARCHIVE_START, today):
+        since = ARCHIVE_START
+        if recent_months and stored is not None:
+            since = recent_months_start(today, recent_months)
+            since_ms = int(datetime(since.year, since.month, 1, tzinfo=CHINA).timestamp() * 1000)
+            rows = [row for row in stored["rows"] if row[0] < since_ms]
+            truncated_months = [month for month in stored["truncated_months"] if month < since.isoformat()[:7]]
+        for start_date, end_date in month_windows(since, today):
             messages, truncated = await msg48.user_messages(member_id, start_date, end_date)
             if truncated:
                 truncated_months.append(start_date[:7])
@@ -850,15 +943,22 @@ async def fetch_room_window(
 
 async def scan_member_room(
     settings: Settings, database: Database, msg48: Msg48Client, oss: OSSStore,
-    member: ReportMember, server_id: int, member_ids: set[str],
+    member: ReportMember, server_id: int, member_ids: set[str], since: date | None = None,
 ) -> None:
     """Every fan text in the member's room. Raw rows go to private OSS one
-    month at a time (the local disk is small); only per-fan counts stay here."""
+    month at a time (the local disk is small); only per-fan counts stay here.
+    With `since`, only months from then on are re-downloaded; earlier months are kept."""
     fans: dict[str, dict[str, list]] = {}
     gifts: dict[str, dict[str, list]] = {}
     truncated_days: list[str] = []
+    stored = load_archive(database, member.pocket_id, "room_fans") if since else None
+    if stored:
+        since_month = since.isoformat()[:7]
+        fans = {month: counts for month, counts in stored["fans_by_month"].items() if month < since_month}
+        gifts = {month: counts for month, counts in stored["gifts_by_month"].items() if month < since_month}
+        truncated_days = [day for day in stored["truncated_days"] if day < since.isoformat()]
     prefix = settings.aliyun_oss_prefix.strip("/")
-    for start_date, end_date in month_windows(ARCHIVE_START, datetime.now(CHINA).date()):
+    for start_date, end_date in month_windows(since if stored else ARCHIVE_START, datetime.now(CHINA).date()):
         messages: list = []
         await fetch_room_window(msg48, server_id, date.fromisoformat(start_date),
                                 date.fromisoformat(end_date), messages, truncated_days)
@@ -893,7 +993,8 @@ async def scan_member_room(
     print(f"  {member.name}: {total} fan messages, {len(truncated_days)} truncated days", flush=True)
 
 
-async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool, reverse: bool) -> None:
+async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool, reverse: bool,
+                     recent_months: int | None = None) -> None:
     database = archive_database(settings)
     repository = AnnualReportRepository(database, settings)
     msg48 = Msg48Client(settings)
@@ -919,7 +1020,9 @@ async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool, r
                 print("  no archived room", flush=True)
                 continue
             try:
-                await scan_member_room(settings, database, msg48, oss, member, int(room["serverId"]), all_member_ids)
+                since = recent_months_start(datetime.now(CHINA).date(), recent_months) if recent_months else None
+                await scan_member_room(settings, database, msg48, oss, member, int(room["serverId"]), all_member_ids,
+                                       since)
                 consecutive_failures = 0
             except AppError as exc:
                 consecutive_failures += 1
@@ -968,7 +1071,8 @@ async def scan_ranks(settings: Settings, member_ids: list[str], reverse: bool) -
         await pocket48.close()
 
 
-async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse: bool) -> None:
+async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse: bool,
+               recent_months: int | None = None) -> None:
     database = archive_database(settings)
     repository = AnnualReportRepository(database, settings)
     pocket48 = Pocket48Client(settings)
@@ -991,7 +1095,7 @@ async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse
             # independently, so a msg48 hiccup never skips the danmaku.
             failed = False
             for label, step in (("danmaku", scan_member(database, repository, pocket48, member, refresh)),
-                                ("messages", scan_member_messages(database, msg48, member, refresh))):
+                                ("messages", scan_member_messages(database, msg48, member, refresh, recent_months))):
                 try:
                     await step
                 except AppError as exc:
@@ -1008,6 +1112,18 @@ async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse
 def _room_messages(rows: list[list]) -> list[RoomMessage]:
     return [RoomMessage(timestamp_ms, owner, nickname, msg_type, content)
             for timestamp_ms, owner, nickname, msg_type, content in rows]
+
+
+def own_room_messages(member_name: str, messages: list[RoomMessage], member_names: set[str]) -> list[RoomMessage]:
+    """msg48 names some members' rooms 未知房间 or a nickname instead of the member, so the room
+    she posts in most counts as her own unless it carries another member's name."""
+    if not messages:
+        return messages
+    busiest_room = Counter(message.room_owner for message in messages).most_common(1)[0][0]
+    if busiest_room == member_name or busiest_room in member_names:
+        return messages
+    return [RoomMessage(message.timestamp_ms, member_name, message.nickname, message.msg_type, message.content)
+            if message.room_owner == busiest_room else message for message in messages]
 
 
 async def _gift_table(msg48: Msg48Client) -> dict:
@@ -1058,7 +1174,9 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
     background: list[tuple[str, str]] = []
     for member in scanned:
         nicknames = load_archive(archive, member.pocket_id, "nicknames") or []
-        messages = _room_messages((load_archive(archive, member.pocket_id, "messages") or {"rows": []})["rows"])
+        messages = own_room_messages(
+            member.name, _room_messages((load_archive(archive, member.pocket_id, "messages") or {"rows": []})["rows"]),
+            set(by_name))
         for window in build_alias_windows([tuple(item) for item in nicknames], messages, []):
             alias_index[window.key].append((member.pocket_id, window))
         own_texts = []
@@ -1117,7 +1235,7 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 member=member, data_end=china_today(),
                 lives=load_archive(archive, member.pocket_id, "lives") or [],
                 live_aggregates=aggregates[member.pocket_id],
-                messages=_room_messages(archived["rows"]),
+                messages=own_room_messages(member.name, _room_messages(archived["rows"]), set(by_name)),
                 room_fans_by_month=(room_fans or {}).get("fans_by_month") or {},
                 room_gifts_by_month=(room_fans or {}).get("gifts_by_month") or {},
                 live_ranks=load_archive(archive, member.pocket_id, "live_ranks") or {},
@@ -1189,12 +1307,16 @@ def main() -> None:
     scan_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
     scan_parser.add_argument("--refresh", action="store_true",
                              help="re-download nicknames, messages and live lists")
+    scan_parser.add_argument("--recent-months", type=int,
+                             help="with --refresh, re-download only this many latest months of room messages")
     scan_parser.add_argument("--reverse", action="store_true",
                              help="start from the last member, so a second process can meet the first halfway")
     rooms_parser = commands.add_parser("scan-rooms", help="download every fan message in each member's room")
     rooms_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
     rooms_parser.add_argument("--refresh", action="store_true", help="re-download rooms already scanned")
     rooms_parser.add_argument("--reverse", action="store_true", help="start from the last member")
+    rooms_parser.add_argument("--recent-months", type=int,
+                              help="with --refresh, re-download only this many latest months of each room")
     ranks_parser = commands.add_parser("scan-ranks", help="download each live's contribution board")
     ranks_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
     ranks_parser.add_argument("--reverse", action="store_true", help="start from the last member")
@@ -1204,11 +1326,11 @@ def main() -> None:
     args = parser.parse_args()
     settings = Settings()
     if args.command == "scan":
-        asyncio.run(scan(settings, args.member, args.refresh, args.reverse))
+        asyncio.run(scan(settings, args.member, args.refresh, args.reverse, args.recent_months))
     elif args.command == "scan-ranks":
         asyncio.run(scan_ranks(settings, args.member, args.reverse))
     elif args.command == "scan-rooms":
-        asyncio.run(scan_rooms(settings, args.member, args.refresh, args.reverse))
+        asyncio.run(scan_rooms(settings, args.member, args.refresh, args.reverse, args.recent_months))
     else:
         asyncio.run(generate(settings, args.member))
 

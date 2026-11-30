@@ -29,6 +29,7 @@ from pocket48_summarizer.db import Database
 from pocket48_summarizer.member_report import REPORT_YEAR, archive_database, load_archive, store_archive
 
 ARCHIVE_PATH = Path("data/member-archive.sqlite3")
+MAIN_DATABASE_PATH = Path("data/pocket48.sqlite3")
 OUTPUT_DIR = Path("data/research")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 SESSION_GAP_MS = 30 * 60 * 1000
@@ -82,13 +83,23 @@ SUMMARY_PROMPTS = {
 
 
 def load_member_rows(member_name: str) -> tuple[str, list[list]]:
+    # msg48 names some rooms 未知房间 or a nickname, so the member is also found by the pocket ID
+    # of her report, and the room she posts in most counts as hers unless another member owns it.
+    reports = sqlite3.connect(f"file:{MAIN_DATABASE_PATH}?mode=ro", uri=True)
+    member_names = {name for (name,) in reports.execute("SELECT member_name FROM member_reports")}
+    report_ids = {pocket_id for (pocket_id,) in reports.execute(
+        "SELECT member_pocket_id FROM member_reports WHERE member_name = ?", (member_name,))}
     connection = sqlite3.connect(f"file:{ARCHIVE_PATH}?mode=ro", uri=True)
     for member_pocket_id, payload_blob in connection.execute(
         "SELECT member_pocket_id, payload_blob FROM member_archive WHERE kind = 'messages'"
     ):
         rows = json.loads(zlib.decompress(payload_blob))["rows"]
-        if rows and Counter(row[1] for row in rows).most_common(1)[0][0] == member_name:
-            return member_pocket_id, sorted((row for row in rows if row[1] == member_name), key=lambda row: row[0])
+        if not rows:
+            continue
+        busiest_room = Counter(row[1] for row in rows).most_common(1)[0][0]
+        if busiest_room == member_name or (member_pocket_id in report_ids and busiest_room not in member_names):
+            own_rooms = {member_name, busiest_room}
+            return member_pocket_id, sorted((row for row in rows if row[1] in own_rooms), key=lambda row: row[0])
     raise SystemExit(f"no archive found for {member_name}")
 
 
