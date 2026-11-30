@@ -1297,10 +1297,13 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                     claimed_by[alias.casefold()].add(member.pocket_id)
                     alias_kind[alias.casefold()] = kind
     mention_ids = {alias: next(iter(ids)) for alias, ids in claimed_by.items() if len(ids) == 1}
-    name_pattern = mention_pattern(mention_ids)
+    # A nickname two members share (wrq: 王睿琦 and 温若其) is decided by context after both passes.
+    shared_owners = {alias: ids for alias, ids in claimed_by.items() if len(ids) > 1}
+    name_pattern = mention_pattern(claimed_by)
     # Mentions wait until both passes are done: a nickname mention only counts between two members
     # who also visit each other's room or live, since a nickname alone (天天, 冰冰, 🐟) is often just a word.
     pending_mentions: Counter = Counter()
+    pending_shared: Counter = Counter()
     alias_speakers: dict[str, set[str]] = defaultdict(set)
     print(f"{len(scanned)}/{len(members)} in-group members scanned", flush=True)
 
@@ -1332,14 +1335,21 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 own_texts.append(text)
             # One mention per member per message, by her strongest form: full name over nickname.
             strongest: dict[str, str] = {}
+            shared_keys = set()
             for alias in name_pattern.findall(text):
                 key = alias.casefold()
                 alias_speakers[key].add(member.pocket_id)
+                if key in shared_owners:
+                    shared_keys.add(key)
+                    continue
                 mentioned_id = mention_ids[key]
                 if mentioned_id != member.pocket_id and strongest.get(mentioned_id) != "name":
                     strongest[mentioned_id] = key if alias_kind[key] != "name" else "name"
             for mentioned_id, key in strongest.items():
                 pending_mentions[(member.pocket_id, mentioned_id, key, day)] += 1
+            for key in shared_keys:
+                if not shared_owners[key] & strongest.keys():
+                    pending_shared[(member.pocket_id, key, day)] += 1
         stride = max(1, len(own_texts) // BACKGROUND_TEXTS_PER_MEMBER)
         background.extend((member.pocket_id, text) for text in own_texts[::stride])
 
@@ -1375,6 +1385,14 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
     for (speaker_id, mentioned_id, key, day), count in pending_mentions.items():
         if key == "name" or (key not in common_words and visit_each_other(speaker_id, mentioned_id)):
             interactions[speaker_id]["mention"][mentioned_id][day] += count
+    # A shared nickname counts only if the speaker visits exactly one of the members it could mean;
+    # otherwise who she meant is unsure and it isn't counted.
+    for (speaker_id, key, day), count in pending_shared.items():
+        if key in common_words:
+            continue
+        visited = [owner for owner in shared_owners[key] if owner != speaker_id and visit_each_other(speaker_id, owner)]
+        if len(visited) == 1:
+            interactions[speaker_id]["mention"][visited[0]][day] += count
 
     # Pass 3: build every report (percentiles compare all members), then
     # store the requested ones.

@@ -20,6 +20,7 @@ import json
 import os
 import random
 import sys
+import time
 import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -51,6 +52,18 @@ MAX_FAN_LINES = 30
 MAX_STORY_CHARS = 45
 YEAR_START_MS = int(datetime(REPORT_YEAR, 1, 1, tzinfo=CHINA).timestamp() * 1000)
 ROOM_CACHE = Path("data/tmp/pair-story-rooms")
+# Facts the site owner has confirmed; every prompt carries them so the model doesn't guess these again.
+KNOWN_FACTS = [
+    "「杨耀耀」不是杨晔，不要把杨耀耀写成杨晔；「林耀耀」也不要当成成员的称呼。",
+    "杨晔说的「王子」「小王子」是王睿琦，不是黄紫怡。",
+    "「wrq」可能是王睿琦也可能是温若其，蒋舒婷说的 wrq 一般是温若其；拿不准时不要写。",
+    "「ljy」可能是刘婧阳、李佳毅、林佳怡、林家谊中的任何一位，拿不准时不要写。",
+]
+# Sentences the site owner corrected by hand; they replace whatever the model writes for the pair.
+STORY_OVERRIDES = {
+    ("杨晔", "林佳怡"): "杨晔喊林佳怡ljy，自称让她掉小珍珠的英雄",
+}
+
 SYSTEM_PROMPT = f"""你在帮粉丝网站写女子偶像团体两位成员之间关系的一句话介绍。
 输入有三部分：两人今年的公开互动原话（去对方房间留言、在对方直播间发弹幕、在自己房间提到对方），粉丝在她们房间里提到对方的留言，以及公开的基本信息和互动次数。
 请读懂原话的内容，写出这对关系里最有辨识度的东西：她们怎么称呼对方、一起做过什么具体的事、反复出现的梗或话题、谁照顾谁、相处的语气。
@@ -80,11 +93,24 @@ def fan_room_rows(oss: OSSStore, member_id: str) -> list[list]:
     for month in range(1, 13):
         name = f"{REPORT_YEAR}-{month:02d}.json.gz"
         local = ROOM_CACHE / member_id / name
+        missing = local.with_suffix(".missing")
+        if missing.exists():
+            continue
         if not local.exists():
             local.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                local.write_bytes(oss.bucket.get_object(f"{prefix}/member-archive/rooms/{member_id}/{name}").read())
-            except oss2.exceptions.NoSuchKey:
+            for attempt in range(1, 6):
+                try:
+                    local.write_bytes(oss.bucket.get_object(f"{prefix}/member-archive/rooms/{member_id}/{name}").read())
+                    break
+                except oss2.exceptions.NoSuchKey:
+                    missing.touch()
+                    break
+                except oss2.exceptions.RequestError:
+                    # OSS drops connections now and then; wait and try again.
+                    if attempt == 5:
+                        raise
+                    time.sleep(10 * attempt)
+            if missing.exists():
                 continue
         rows.extend(json.loads(gzip.decompress(local.read_bytes())))
     return rows
@@ -153,9 +179,35 @@ def main() -> None:
                 everyday_words.add(alias)
     print(f"everyday words left out: {sorted(everyday_words)}", flush=True)
 
-    def story_names(member):
+    # A nickname two members share (wrq is both 王睿琦 and 温若其, ljy is four people) means neither.
+    claims: dict[str, set[str]] = {}
+    for member in members:
         curated, guessed = member_nicknames(member, glossary_aliases)
-        return sorted({member.name, *curated, *(guessed - everyday_words)})
+        for alias in {member.name, *curated, *guessed}:
+            claims.setdefault(alias.casefold(), set()).add(member.pocket_id)
+    shared_nicknames = {alias for alias, owners in claims.items() if len(owners) > 1}
+    # Who visits whom (rooms or lives), from the reports' top partners: the context for shared nicknames.
+    visits = set()
+    for member_id, rows in partner_rows.items():
+        for name, row in rows.items():
+            if name in by_name and any(row[metric] for metric in ("room_to", "room_from", "danmaku_to", "danmaku_from")):
+                visits.add(frozenset((member_id, by_name[name].pocket_id)))
+
+    def story_names(member, context_id=None):
+        """Her name and nicknames. A shared nickname counts only in the context of a member
+        (the speaker, or the host of the room) who visits exactly one of its owners, and only
+        if that owner is her; anywhere else it is too unsure to use."""
+        curated, guessed = member_nicknames(member, glossary_aliases)
+        nicknames = set()
+        for alias in {*curated, *(guessed - everyday_words)}:
+            owners = claims[alias.casefold()]
+            if len(owners) == 1:
+                nicknames.add(alias)
+            elif context_id:
+                visited = [owner for owner in owners if owner != context_id and frozenset((owner, context_id)) in visits]
+                if visited == [member.pocket_id]:
+                    nicknames.add(alias)
+        return sorted({member.name, *nicknames})
 
     alias_index: dict[str, list] = {}
     for member_id in partners_of:
@@ -189,7 +241,7 @@ def main() -> None:
     def fans_by_named(host):
         """Fan messages in the host's room this year that name each member she is paired with."""
         found: dict[str, list] = {}
-        names = {other_id: story_names(by_id[other_id]) for other_id in partners_of[host.pocket_id]}
+        names = {other_id: story_names(by_id[other_id], host.pocket_id) for other_id in partners_of[host.pocket_id]}
         for timestamp_ms, user_id, nickname, msg_type, content in fan_room_rows(oss, host.pocket_id):
             if user_id in by_id or msg_type != "TEXT":
                 continue
@@ -217,7 +269,7 @@ def main() -> None:
         first, second = by_id[first_id], by_id[second_id]
         direct = []
         for speaker, other in ((first, second), (second, first)):
-            other_names = story_names(other)
+            other_names = story_names(other, speaker.pocket_id)
             for message in own_messages(speaker):
                 text = room_message_text(message)
                 if not text:
@@ -241,6 +293,7 @@ def main() -> None:
                  f"{second.name}来{first.name}房间 {counts['room_from']} 次、{first.name}在{second.name}直播间发弹幕 "
                  f"{counts['danmaku_to']} 条、{second.name}在{first.name}直播间发弹幕 {counts['danmaku_from']} 条。")
         content = "\n".join([
+            "【站长确认过的事实，必须遵守】", *KNOWN_FACTS,
             "【基本信息】", facts,
             "【两人的互动原话】", *(f"{china_time(ms).date()} {line}" for ms, line in sample(sorted(direct), MAX_DIRECT_LINES)),
             "【粉丝的留言】", *(f"{china_time(ms).date()} {line}" for ms, line in sample(sorted(fans), MAX_FAN_LINES)),
@@ -286,6 +339,11 @@ def main() -> None:
             written += 1
             if arguments.member_name or written % 50 == 0:
                 print(f"{written}/{len(prompts)} {first.name}-{second.name}: {story}", flush=True)
+    for (first_name, second_name), story in STORY_OVERRIDES.items():
+        first_id, second_id = by_name[first_name].pocket_id, by_name[second_name].pocket_id
+        if first_id in partners_of and second_id in partners_of:
+            stored[first_id][second_id] = story
+            stored[second_id][first_id] = story
     for member_id in partners_of:
         store_archive(archive, member_id, "pair_stories", stored[member_id])
     print(f"stored {written} stories. tokens: {dict(token_usage)}", flush=True)
