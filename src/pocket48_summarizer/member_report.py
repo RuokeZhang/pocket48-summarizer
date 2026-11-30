@@ -220,6 +220,41 @@ def average_time_of_day(minutes_of_day: list[int]) -> str | None:
     return f"{mean_minutes // 60:02d}:{mean_minutes % 60:02d}"
 
 
+def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, list]],
+                   room_gifts_by_month: dict[str, dict[str, list]],
+                   live_ranks: dict[str, list[list]]) -> tuple[dict[str, str], dict[str, str]]:
+    """Danmaku only carry nicknames, so one fan who renamed shows up as several. The room
+    archive and the live contribution boards pair nicknames with account ids; a nickname
+    seen with exactly one account is merged into it, under the account's newest nickname.
+    Returns (account id by nickname, newest nickname by account id)."""
+    live_started = {live[0]: live[1] for live in lives}
+    sightings: list[tuple[int, str, str]] = []
+    for by_month in (room_fans_by_month, room_gifts_by_month):
+        for month, fans in (by_month or {}).items():
+            month_ms = int(datetime.strptime(month, "%Y-%m").replace(tzinfo=CHINA).timestamp() * 1000)
+            sightings.extend((month_ms, uid, entry[0]) for uid, entry in fans.items() if entry[0])
+    for live_id, rows in (live_ranks or {}).items():
+        sightings.extend((live_started.get(live_id, 0), user_id, user_name) for user_id, user_name, _ in rows if user_name)
+    accounts_by_name: dict[str, set[str]] = defaultdict(set)
+    newest_name: dict[str, tuple[int, str]] = {}
+    for seen_ms, account_id, nickname in sightings:
+        accounts_by_name[nickname].add(account_id)
+        if account_id not in newest_name or seen_ms >= newest_name[account_id][0]:
+            newest_name[account_id] = (seen_ms, nickname)
+    account_by_name = {name: next(iter(ids)) for name, ids in accounts_by_name.items() if len(ids) == 1}
+    return account_by_name, {account_id: name for account_id, (_, name) in newest_name.items()}
+
+
+def _top_by_account(counts: Counter, account_by_name: dict[str, str], newest_name: dict[str, str],
+                    size: int = 5) -> list[dict]:
+    """_top with a renamed fan's nicknames added together under her newest one."""
+    merged: Counter = Counter()
+    for name, count in counts.items():
+        account_id = account_by_name.get(name)
+        merged[newest_name[account_id] if account_id else name] += count
+    return _top(merged, size)
+
+
 def period_stats(
     member: ReportMember,
     start: date,
@@ -241,6 +276,7 @@ def period_stats(
         return start <= china_time(timestamp_ms).date() <= end
 
     monthly = {month: {"month": month, "lives": 0, "live_minutes": 0, "room": 0} for month in _months(start, end)}
+    account_by_name, newest_name = fan_identities(lives, room_fans_by_month, room_gifts_by_month, live_ranks)
     active_days: set[str] = set()
     start_hours = [0] * 24
     start_minutes: list[int] = []
@@ -352,7 +388,7 @@ def period_stats(
             ({"name": name, "count": count, "score": round(scores[name] * count, 1)}
              for name, count in score_counts.items()),
             key=lambda gift: (-gift["score"], gift["name"])),
-        "score_fans": _top(score_by_fan),
+        "score_fans": _top_by_account(score_by_fan, account_by_name, newest_name),
         "gifts_listed_since": china_time(gifts_listed_since).date().isoformat() if gifts_listed_since else None,
     }
 
@@ -383,7 +419,7 @@ def period_stats(
         "room_hours": room_hours,
         "longest_live": live_card(longest[0], longest[1], longest[2], longest[3]) if longest else None,
         "top_lives": top_lives,
-        "top_fans": _top(authors),
+        "top_fans": _top_by_account(authors, account_by_name, newest_name),
         "room_top_fans": [{"name": nickname, "count": count} for _, (nickname, count) in
                           sorted(room_fans.items(), key=lambda item: (-item[1][1], item[0]))[:5]],
         "replied": _top(replied),

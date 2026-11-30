@@ -19,6 +19,7 @@ from pocket48_summarizer.member_report import (
     average_time_of_day,
     build_member_report,
     duration_seconds,
+    fan_identities,
     interaction_rankings,
     live_aggregate,
     member_danmaku_visits,
@@ -48,6 +49,18 @@ def test_helpers():
     assert month_windows(date(2025, 11, 1), date(2026, 1, 5)) == [
         ("2025-11-01", "2025-11-30"), ("2025-12-01", "2025-12-31"), ("2026-01-01", "2026-01-31"),
     ]
+
+
+def test_fan_identities_merge_a_renamed_fan_but_not_a_shared_nickname():
+    lives = [["L1", ms(2026, 3, 1), "播", 3600, 1], ["L2", ms(2026, 9, 1), "播", 3600, 1]]
+    room_fans = {"2026-01": {"9": ["发大财我本人", 3], "7": ["路人", 1]}, "2026-06": {"9": ["是财财呀", 5], "8": ["路人", 2]}}
+    live_ranks = {"L2": [["9", "财财呀", 100]]}
+    account_by_name, newest_name = fan_identities(lives, room_fans, {}, live_ranks)
+    assert {name: account_by_name[name] for name in ("发大财我本人", "是财财呀", "财财呀")} == {
+        "发大财我本人": "9", "是财财呀": "9", "财财呀": "9"}
+    assert newest_name["9"] == "财财呀"
+    # Two different accounts once used "路人", so it is not merged into either.
+    assert "路人" not in account_by_name
 
 
 def test_live_aggregate_counts_speech_and_gifts():
