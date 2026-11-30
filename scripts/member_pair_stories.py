@@ -40,7 +40,8 @@ from pocket48_summarizer.clients.oss_store import OSSStore  # noqa: E402
 from pocket48_summarizer.config import Settings  # noqa: E402
 from pocket48_summarizer.db import Database  # noqa: E402
 from pocket48_summarizer.member_report import (  # noqa: E402
-    REPORT_YEAR, _room_messages, archive_database, glossary_member_aliases, load_archive, member_mention_names,
+    COMMON_NICKNAME_SHARE, REPORT_YEAR, _room_messages, archive_database, glossary_member_aliases, load_archive,
+    member_nicknames,
     mention_pattern, own_room_messages, store_archive,
 )
 
@@ -137,6 +138,23 @@ def main() -> None:
                 member.name, _room_messages(year_rows(rows)), member_names)
         return own_message_cache[member.pocket_id]
 
+    # Same rule as the reports: a guessed nickname most members use anyway (天天, 美美) is an everyday word.
+    guessed_by_member = {member.pocket_id: member_nicknames(member, glossary_aliases)[1] for member in members}
+    own_texts = {member.pocket_id: "\n".join(text for text in (room_message_text(message) for message in own_messages(member)) if text)
+                 for member in members}
+    everyday_words = set()
+    for member_id, guessed in guessed_by_member.items():
+        for alias in guessed:
+            pattern = mention_pattern([alias])
+            users = sum(1 for other_id, text in own_texts.items() if other_id != member_id and pattern.search(text))
+            if users > len(members) * COMMON_NICKNAME_SHARE:
+                everyday_words.add(alias)
+    print(f"everyday words left out: {sorted(everyday_words)}", flush=True)
+
+    def story_names(member):
+        curated, guessed = member_nicknames(member, glossary_aliases)
+        return sorted({member.name, *curated, *(guessed - everyday_words)})
+
     alias_index: dict[str, list] = {}
     for member_id in partners_of:
         member = by_id[member_id]
@@ -169,7 +187,7 @@ def main() -> None:
     def fans_by_named(host):
         """Fan messages in the host's room this year that name each member she is paired with."""
         found: dict[str, list] = {}
-        names = {other_id: member_mention_names(by_id[other_id], glossary_aliases) for other_id in partners_of[host.pocket_id]}
+        names = {other_id: story_names(by_id[other_id]) for other_id in partners_of[host.pocket_id]}
         for timestamp_ms, user_id, nickname, msg_type, content in fan_room_rows(oss, host.pocket_id):
             if user_id in by_id or msg_type != "TEXT":
                 continue
@@ -197,7 +215,7 @@ def main() -> None:
         first, second = by_id[first_id], by_id[second_id]
         direct = []
         for speaker, other in ((first, second), (second, first)):
-            other_names = member_mention_names(other, glossary_aliases)
+            other_names = story_names(other)
             for message in own_messages(speaker):
                 text = room_message_text(message)
                 if not text:
@@ -215,8 +233,8 @@ def main() -> None:
             reverse = partner_rows[second_id][first.name]
             counts = {"total": reverse["total"], "room_to": reverse["room_from"], "room_from": reverse["room_to"],
                       "danmaku_to": reverse["danmaku_from"], "danmaku_from": reverse["danmaku_to"]}
-        facts = (f"{first.name}：{first.group_name} {first.team_name}，也被叫作 {'、'.join(member_mention_names(first, glossary_aliases))}；"
-                 f"{second.name}：{second.group_name} {second.team_name}，也被叫作 {'、'.join(member_mention_names(second, glossary_aliases))}。"
+        facts = (f"{first.name}：{first.group_name} {first.team_name}，也被叫作 {'、'.join(story_names(first))}；"
+                 f"{second.name}：{second.group_name} {second.team_name}，也被叫作 {'、'.join(story_names(second))}。"
                  f"今年互动 {counts['total']} 次：{first.name}去{second.name}房间 {counts['room_to']} 次、"
                  f"{second.name}来{first.name}房间 {counts['room_from']} 次、{first.name}在{second.name}直播间发弹幕 "
                  f"{counts['danmaku_to']} 条、{second.name}在{first.name}直播间发弹幕 {counts['danmaku_from']} 条。")
