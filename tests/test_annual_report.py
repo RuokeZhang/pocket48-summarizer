@@ -324,6 +324,34 @@ async def test_worker_counts_messages_in_a_room_without_an_owner_name(settings, 
     assert reports.get(job.id).result["totals"]["room"] == 2
 
 
+class HeavyPosterMsg48(FakeMsg48):
+    """A fan with more messages than one archive search returns: unfiltered, only old ones come back."""
+
+    def __init__(self):
+        self.windows = []
+
+    async def user_messages(self, uid, start_date="", end_date=""):
+        if not start_date:
+            old = ArchiveMessage(user_id=int(uid), nickname="小明", timestamp=ms(2024, 5, 1), msg_type="TEXT",
+                                 content="很久以前", room_info={"ownerName": "杨晔"})
+            return [old], True
+        self.windows.append((start_date, end_date))
+        if start_date <= "2026-01-02" <= end_date:
+            return (await super().user_messages(uid))[0], False
+        return [], False
+
+
+async def test_worker_reads_a_heavy_posters_messages_month_by_month(settings, reports):
+    msg48 = HeavyPosterMsg48()
+    worker = AnnualReportWorker(settings, reports, FakePocket48(), msg48)
+    job = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="x")
+    await worker._process(reports.claim_next(worker.worker_id, 60))
+    result = reports.get(job.id).result
+    assert result["totals"]["room"] == 1
+    assert result["notes"]["archive_truncated"] is False
+    assert msg48.windows[0] == ("2026-01-01", "2026-01-31")
+
+
 async def test_worker_pipeline_generates_and_caches_danmaku(settings, reports):
     pocket48 = FakePocket48()
     worker = AnnualReportWorker(settings, reports, pocket48, FakeMsg48())

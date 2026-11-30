@@ -19,13 +19,14 @@ import secrets
 import uuid
 import zlib
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from PIL import Image
 
 from .annual_report_stats import (
     REPORT_VERSION,
+    SCOPES,
     Replay,
     RoomMessage,
     build_alias_windows,
@@ -629,6 +630,8 @@ class AnnualReportWorker:
         nicknames = await self.msg48.user_nicknames(job.uid)
         self._set_progress("正在读取房间留言")
         messages, truncated = await self.msg48.user_messages(job.uid)
+        if truncated:
+            messages, truncated = await self._scope_messages(job.uid, job.scope)
         if not nicknames and not messages and not job.extra_nicknames:
             raise AppError(
                 "report_user_not_found",
@@ -676,6 +679,29 @@ class AnnualReportWorker:
         result["member_avatar"] = await self._avatar(member.avatar if member else "")
         result["generated_at"] = _now().isoformat()
         return result
+
+    async def _scope_messages(self, uid: str, scope: str) -> tuple[list, bool]:
+        """The archive returns only the oldest SEARCH_LIMIT messages of an account, so a fan who
+        posts a lot lost this year's messages (and with them the nicknames that match her danmaku).
+        Asking month by month, and halving any window that is still full, gets the whole scope."""
+        first_day, today = date(SCOPES[scope][0], 1, 1), china_today()
+        pending = []
+        cursor = first_day
+        while cursor <= today:
+            following = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+            pending.append((cursor, min(today, following - timedelta(days=1))))
+            cursor = following
+        messages, truncated = [], False
+        while pending:
+            start, end = pending.pop(0)
+            batch, full = await self.msg48.user_messages(uid, start.isoformat(), end.isoformat())
+            if full and start < end:
+                middle = start + (end - start) // 2
+                pending[0:0] = [(start, middle), (middle + timedelta(days=1), end)]
+                continue
+            truncated = truncated or full
+            messages.extend(batch)
+        return messages, truncated
 
     async def _member_room(self, member_pocket_id: str, member_name: str) -> str:
         """The member's room server id: from the room list when the room carries her name,
