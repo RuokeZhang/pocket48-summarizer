@@ -1183,6 +1183,8 @@ async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse
 
 # Nicknames members use for each other that no member index or glossary lists, from the site owner.
 EXTRA_MEMBER_ALIASES = {"禹佳蔚": ["🐟", "价位"], "王睿琦": ["王子"]}
+# A guessed nickname used by more than this share of members (天天, 多多, 美美) is an everyday word.
+COMMON_NICKNAME_SHARE = 1 / 3
 # Index nicknames that mean someone else in members' messages, from the site owner: 杨晔's 王子 is 王睿琦.
 WRONG_MEMBER_ALIASES = {"黄紫怡": ["王子"]}
 
@@ -1197,18 +1199,24 @@ def glossary_member_aliases(connection) -> dict[str, list[str]]:
     return aliases
 
 
-def member_mention_names(member: ReportMember, glossary_aliases: dict[str, list[str]]) -> list[str]:
-    """Ways a member is named in messages: her name, the glossary's nicknames, EXTRA_MEMBER_ALIASES,
-    pinyin initials of three letters or more (yjw), and the member index's nicknames that share a
-    character with her name (大渝 for 杨心渝). Other index nicknames are often everyday words
-    (姐姐, 王子, 社长) that matched far too many unrelated messages."""
-    names = {member.name, *EXTRA_MEMBER_ALIASES.get(member.name, []), *glossary_aliases.get(member.name, [])}
-    names.update(alias for alias in re.split(r"[、,，/\s]+", member.aliases)
-                 if len(alias) >= 2 and set(alias) & set(member.name))
+def member_nicknames(member: ReportMember, glossary_aliases: dict[str, list[str]]) -> tuple[set[str], set[str]]:
+    """A member's nicknames as (curated, guessed). Curated ones come from the glossary and
+    EXTRA_MEMBER_ALIASES. Guessed ones are pinyin initials of three letters or more (yjw) and the
+    member index's nicknames that share a character with her name (大渝 for 杨心渝); other index
+    nicknames are often everyday words (姐姐, 王子, 社长) that matched far too many messages."""
+    wrong = set(WRONG_MEMBER_ALIASES.get(member.name, []))
+    curated = {*EXTRA_MEMBER_ALIASES.get(member.name, []), *glossary_aliases.get(member.name, [])} - wrong
+    guessed = {alias for alias in re.split(r"[、,，/\s]+", member.aliases)
+               if len(alias) >= 2 and set(alias) & set(member.name)}
     initials = "".join(re.findall(r"[A-Z]", member.pinyin)).lower()
     if len(initials) >= 3:
-        names.add(initials)
-    return sorted(name for name in names if name and name not in WRONG_MEMBER_ALIASES.get(member.name, []))
+        guessed.add(initials)
+    return curated, guessed - wrong - curated - {member.name}
+
+
+def member_mention_names(member: ReportMember, glossary_aliases: dict[str, list[str]]) -> list[str]:
+    curated, guessed = member_nicknames(member, glossary_aliases)
+    return sorted(name for name in {member.name, *curated, *guessed} if name)
 
 
 def mention_pattern(names) -> re.Pattern:
@@ -1278,12 +1286,20 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
     with Database(settings.database_path).connect() as connection:
         glossary_aliases = glossary_member_aliases(connection)
     claimed_by: dict[str, set[str]] = defaultdict(set)
+    alias_kind: dict[str, str] = {}
     for member in scanned:
         if member.name in owner_ids:
-            for alias in member_mention_names(member, glossary_aliases):
-                claimed_by[alias.casefold()].add(member.pocket_id)
+            curated, guessed = member_nicknames(member, glossary_aliases)
+            for kind, aliases in (("name", {member.name}), ("curated", curated), ("guessed", guessed)):
+                for alias in aliases:
+                    claimed_by[alias.casefold()].add(member.pocket_id)
+                    alias_kind[alias.casefold()] = kind
     mention_ids = {alias: next(iter(ids)) for alias, ids in claimed_by.items() if len(ids) == 1}
     name_pattern = mention_pattern(mention_ids)
+    # Mentions wait until both passes are done: a nickname mention only counts between two members
+    # who also visit each other's room or live, since a nickname alone (天天, 冰冰, 🐟) is often just a word.
+    pending_mentions: Counter = Counter()
+    alias_speakers: dict[str, set[str]] = defaultdict(set)
     print(f"{len(scanned)}/{len(members)} in-group members scanned", flush=True)
 
     # Pass 1: room messages give nickname windows, room visits, mentions and
@@ -1312,9 +1328,16 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 continue
             if host_id == member.pocket_id:
                 own_texts.append(text)
-            for mentioned_id in {mention_ids[alias.casefold()] for alias in name_pattern.findall(text)}:
-                if mentioned_id != member.pocket_id:
-                    interactions[member.pocket_id]["mention"][mentioned_id][day] += 1
+            # One mention per member per message, by her strongest form: full name over nickname.
+            strongest: dict[str, str] = {}
+            for alias in name_pattern.findall(text):
+                key = alias.casefold()
+                alias_speakers[key].add(member.pocket_id)
+                mentioned_id = mention_ids[key]
+                if mentioned_id != member.pocket_id and strongest.get(mentioned_id) != "name":
+                    strongest[mentioned_id] = key if alias_kind[key] != "name" else "name"
+            for mentioned_id, key in strongest.items():
+                pending_mentions[(member.pocket_id, mentioned_id, key, day)] += 1
         stride = max(1, len(own_texts) // BACKGROUND_TEXTS_PER_MEMBER)
         background.extend((member.pocket_id, text) for text in own_texts[::stride])
 
@@ -1339,6 +1362,17 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
         aggregates[member.pocket_id] = member_aggregates
         if index % 20 == 0:
             print(f"  danmaku read for {index}/{len(scanned)}", flush=True)
+
+    # Guessed nicknames that most members use anyway are everyday words, not names.
+    common_words = {key for key, speakers in alias_speakers.items()
+                    if alias_kind[key] == "guessed" and len(speakers) > len(scanned) * COMMON_NICKNAME_SHARE}
+
+    def visit_each_other(first_id: str, second_id: str) -> bool:
+        return any(interactions[first_id][metric].get(second_id) for metric in ("room_to", "room_from", "danmaku_to", "danmaku_from"))
+
+    for (speaker_id, mentioned_id, key, day), count in pending_mentions.items():
+        if key == "name" or (key not in common_words and visit_each_other(speaker_id, mentioned_id)):
+            interactions[speaker_id]["mention"][mentioned_id][day] += count
 
     # Pass 3: build every report (percentiles compare all members), then
     # store the requested ones.
