@@ -41,7 +41,7 @@ from pocket48_summarizer.config import Settings  # noqa: E402
 from pocket48_summarizer.db import Database  # noqa: E402
 from pocket48_summarizer.member_report import (  # noqa: E402
     REPORT_YEAR, _room_messages, archive_database, glossary_member_aliases, load_archive, member_mention_names,
-    own_room_messages, store_archive,
+    mention_pattern, own_room_messages, store_archive,
 )
 
 MIN_DIRECT_LINES = 20
@@ -55,13 +55,12 @@ SYSTEM_PROMPT = f"""你在帮粉丝网站写女子偶像团体两位成员之间
 请读懂原话的内容，写出这对关系里最有辨识度的东西：她们怎么称呼对方、一起做过什么具体的事、反复出现的梗或话题、谁照顾谁、相处的语气。
 不要写互动的渠道和频率，例如“常去房间留言”“常在直播间发弹幕”“互动频繁”“常互相打趣”，这些读者已经从次数里知道了；
 也不要写“两人关系很好”这种空话。昵称、梗要保留原话里的写法，必要时说明指的是谁。
-只写材料里看得出来的事，不猜测私下关系，不编造；粉丝的说法只能作为旁证，写成“粉丝常……”。
+只写材料里看得出来的事，不猜测私下关系，不编造；原话里的名字或昵称，只有确定指的是这两人之一时才能写成她们，拿不准指谁的就不要写；粉丝的说法只能作为旁证，写成“粉丝常……”。
 不超过 {MAX_STORY_CHARS - 5} 个字，结尾不加句号。只输出 JSON：{{"story": "..."}}"""
 
 
 def names_in(text: str, names: list[str]) -> bool:
-    lowered = text.casefold()
-    return any(name.casefold() in lowered for name in names)
+    return bool(mention_pattern(names).search(text))
 
 
 def check_story(reply: dict) -> None:

@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
-  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-28"></script>
-  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-18"></script>{% endif %}
+  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261130-1"></script>
+  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-20"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <section class="report-page">
@@ -112,7 +112,6 @@
   <div class="report-intro">
     <h1>好友圈</h1>
   </div>
-  <p class="circle-rotate-hint">手机横屏看，地图更大更清楚。</p>
   <div class="circle-toolbar">
     <input id="circle-search" type="search" list="circle-member-names" placeholder="搜索成员" aria-label="搜索成员">
     <datalist id="circle-member-names"></datalist>
@@ -121,6 +120,7 @@
     <button type="button" data-zoom="reset">看全部</button>
   </div>
   <div class="circle-stage">
+    <div class="circle-rotate-overlay" aria-hidden="true"><span>⟳</span>请把手机横过来，全屏看好友圈</div>
     <svg id="circle-map" class="circle-map" role="img" aria-label="成员好友圈关系图"></svg>
     <aside id="circle-panel" class="circle-panel" hidden></aside>
   </div>

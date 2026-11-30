@@ -838,9 +838,16 @@
     const previousYear = lastYearOf(report).year;
     const columnWidth = (CW - 48) / PARTNER_METRICS.length;
     report.partners.forEach((partner, index) => {
-      const h = 152;
+      // A one-sentence story about the two of them, when there is one, closes the card.
+      const story = (report.pair_stories || {})[partner.member_pocket_id];
+      const storyLines = story ? wrap(p, story, CW - 8 - 64, 22) : [];
+      const h = 152 + (storyLines.length ? storyLines.length * 32 + 20 : 0);
       const x = PAD + 4, top = y + 20;
       frame(p, x, top, CW - 8, h, C.navyPanel, index < 3 ? C.pink : C.navyLine);
+      if (storyLines.length) {
+        rect(p, x + 24, top + 152, 4, storyLines.length * 32, C.pink);
+        storyLines.forEach((line, lineIndex) => text(p, line, x + 40, top + 152 + lineIndex * 32, 22, C.light));
+      }
       text(p, `${index + 1}`, x + 20, top + 12, 36, index < 3 ? C.pink : C.lightMuted);
       text(p, partner.name, x + 72, top + 12, 36, C.light);
       text(p, `${partner.group_name} ${partner.team_name}`.trim(), x + 72 + measure(p, partner.name, 36) + 16, top + 22, 24, C.lightMuted);

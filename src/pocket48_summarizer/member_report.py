@@ -522,6 +522,8 @@ def interaction_rankings(interactions: dict[str, dict[str, dict[str, Counter]]],
 FRIEND_CIRCLE_MIN_TIE = 5
 # A teammate she interacted with this many times or more counts as fully close in her team score.
 FRIEND_CIRCLE_FULL_TEAM_TIE = 30
+# Pairs the site owner knows belong in one circle; they are joined before any other merge.
+FRIEND_CIRCLE_JOINED_PAIRS = [("林舒晴", "陈俞希")]
 # Placed on the friend-circle map with the team they actually perform with, per the site owner.
 FRIEND_CIRCLE_TEAM_OVERRIDES = {"左婧媛": ("SNH48", "TEAM X"), "林舒晴": ("SNH48", "TEAM HII")}
 
@@ -532,7 +534,9 @@ def friend_circles(members: list[dict]) -> dict:
     member report's top partners and each partner's "total" counts both directions.
     Starting from the busiest pair, two circles merge when every member of the merged circle has a
     tie with more than half of the others, so a circle is a group that mostly knows each other, not
-    a few people who only share one friend. Ties under FRIEND_CIRCLE_MIN_TIE interactions don't count."""
+    a few people who only share one friend. Then anyone still alone joins the circle she interacts
+    with most if she has ties with at least two of its members. Ties under FRIEND_CIRCLE_MIN_TIE
+    interactions don't count."""
     names = Counter(member["name"] for member in members)
     id_by_name = {member["name"]: member["member_pocket_id"] for member in members if names[member["name"]] == 1}
     weights: dict[tuple[str, str], int] = {}
@@ -565,6 +569,13 @@ def friend_circles(members: list[dict]) -> dict:
 
     circle_members: dict[str, list[str]] = {member_id: [member_id] for member_id in neighbours}
     circle_of = {member_id: member_id for member_id in neighbours}
+    for first_name, second_name in FRIEND_CIRCLE_JOINED_PAIRS:
+        first_id, second_id = id_by_name.get(first_name), id_by_name.get(second_name)
+        if first_id in circle_of and second_id in circle_of and circle_of[first_id] != circle_of[second_id]:
+            merged = circle_members.pop(circle_of[second_id]) + circle_members[circle_of[first_id]]
+            circle_members[circle_of[first_id]] = merged
+            for member_id in merged:
+                circle_of[member_id] = circle_of[first_id]
     for (first_id, second_id), weight in sorted(weights.items(), key=lambda item: (-item[1], item[0])):
         first_circle, second_circle = circle_of[first_id], circle_of[second_id]
         if weight < FRIEND_CIRCLE_MIN_TIE or first_circle == second_circle:
@@ -575,6 +586,22 @@ def friend_circles(members: list[dict]) -> dict:
             del circle_members[second_circle]
             for member_id in merged:
                 circle_of[member_id] = first_circle
+    # Nobody with real friends is left alone: a member still on her own joins the circle she
+    # interacts with most, as long as she has ties with at least two of its members.
+    for member_id in sorted(neighbours, key=lambda member_id: -strength[member_id]):
+        if len(circle_members[circle_of[member_id]]) > 1:
+            continue
+        ties_by_circle: dict[str, list[int]] = defaultdict(list)
+        for other_id, weight in neighbours[member_id].items():
+            if weight >= FRIEND_CIRCLE_MIN_TIE and circle_of[other_id] != circle_of[member_id]:
+                ties_by_circle[circle_of[other_id]].append(weight)
+        candidates = [(sum(ties), circle) for circle, ties in ties_by_circle.items()
+                      if len(ties) >= 2 and len(circle_members[circle]) > 1]
+        if candidates:
+            best_circle = max(candidates)[1]
+            del circle_members[circle_of[member_id]]
+            circle_members[best_circle].append(member_id)
+            circle_of[member_id] = best_circle
     circles = sorted((sorted(member_ids, key=lambda member_id: -strength[member_id])
                       for member_ids in circle_members.values()), key=lambda member_ids: (-len(member_ids), member_ids[0]))
     circle_index = {member_id: index for index, member_ids in enumerate(circles) for member_id in member_ids}
@@ -675,7 +702,7 @@ def build_member_report(
         other = partner_names.get(other_id)
         if other is None or other_id == member.pocket_id:
             continue
-        row = {"name": other.name, "group_name": other.group_name, "team_name": other.team_name}
+        row = {"member_pocket_id": other_id, "name": other.name, "group_name": other.group_name, "team_name": other.team_name}
         for metric, by_member in interactions.items():
             row[metric] = interaction_total(by_member, other_id, current_start, current_end)
         row["total"] = sum(row[metric] for metric in interactions)
@@ -1155,7 +1182,9 @@ async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse
 
 
 # Nicknames members use for each other that no member index or glossary lists, from the site owner.
-EXTRA_MEMBER_ALIASES = {"禹佳蔚": ["🐟", "价位"]}
+EXTRA_MEMBER_ALIASES = {"禹佳蔚": ["🐟", "价位"], "王睿琦": ["王子"]}
+# Index nicknames that mean someone else in members' messages, from the site owner: 杨晔's 王子 is 王睿琦.
+WRONG_MEMBER_ALIASES = {"黄紫怡": ["王子"]}
 
 
 def glossary_member_aliases(connection) -> dict[str, list[str]]:
@@ -1169,14 +1198,28 @@ def glossary_member_aliases(connection) -> dict[str, list[str]]:
 
 
 def member_mention_names(member: ReportMember, glossary_aliases: dict[str, list[str]]) -> list[str]:
-    """Ways a member is named in messages: her name, the member index's nicknames, the glossary's,
-    pinyin initials of three letters or more (yjw), and EXTRA_MEMBER_ALIASES."""
+    """Ways a member is named in messages: her name, the glossary's nicknames, EXTRA_MEMBER_ALIASES,
+    pinyin initials of three letters or more (yjw), and the member index's nicknames that share a
+    character with her name (大渝 for 杨心渝). Other index nicknames are often everyday words
+    (姐姐, 王子, 社长) that matched far too many unrelated messages."""
     names = {member.name, *EXTRA_MEMBER_ALIASES.get(member.name, []), *glossary_aliases.get(member.name, [])}
-    names.update(alias for alias in re.split(r"[、,，/\s]+", member.aliases) if len(alias) >= 2)
+    names.update(alias for alias in re.split(r"[、,，/\s]+", member.aliases)
+                 if len(alias) >= 2 and set(alias) & set(member.name))
     initials = "".join(re.findall(r"[A-Z]", member.pinyin)).lower()
     if len(initials) >= 3:
         names.add(initials)
-    return sorted(name for name in names if name)
+    return sorted(name for name in names if name and name not in WRONG_MEMBER_ALIASES.get(member.name, []))
+
+
+def mention_pattern(names) -> re.Pattern:
+    """Any of the names, longest first; Latin ones (yjw, Javy) only as whole words, not inside a URL or word."""
+    pieces = []
+    for name in sorted(names, key=len, reverse=True):
+        piece = re.escape(name)
+        if re.fullmatch(r"[A-Za-z0-9]+", name):
+            piece = rf"(?<![A-Za-z0-9]){piece}(?![A-Za-z0-9])"
+        pieces.append(piece)
+    return re.compile("|".join(pieces), re.IGNORECASE)
 
 
 def _room_messages(rows: list[list]) -> list[RoomMessage]:
@@ -1240,8 +1283,7 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             for alias in member_mention_names(member, glossary_aliases):
                 claimed_by[alias.casefold()].add(member.pocket_id)
     mention_ids = {alias: next(iter(ids)) for alias, ids in claimed_by.items() if len(ids) == 1}
-    name_pattern = re.compile("|".join(sorted((re.escape(alias) for alias in mention_ids), key=len, reverse=True)),
-                              re.IGNORECASE)
+    name_pattern = mention_pattern(mention_ids)
     print(f"{len(scanned)}/{len(members)} in-group members scanned", flush=True)
 
     # Pass 1: room messages give nickname windows, room visits, mentions and

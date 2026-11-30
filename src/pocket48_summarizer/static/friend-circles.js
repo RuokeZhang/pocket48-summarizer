@@ -2,12 +2,14 @@
   "use strict";
 
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const MEMBER_SPACING = 48;
-  const CIRCLE_PADDING = 26;
+  const NAME_ROOM = 9;
+  const MEMBER_GAP = 6;
+  const CIRCLE_PADDING = 14;
   const CIRCLE_GAP = 34;
   const TEAM_GAP = 50;
   const GROUP_GAP = 110;
   const TERRITORY_MARGIN = 40;
+  const TERRITORY_PICTURE_PIXELS = 2048;
   // Official colours from the team and group styles on snh48.com (t_*_color and *_box .col_bg).
   // Trainees have no colour of their own and use their group's; IDFT isn't on the site.
   const TEAM_COLORS = {
@@ -42,28 +44,39 @@
   };
 
   // Members sit on a sunflower spiral inside their circle, the most connected one in the middle.
-  const layoutCircle = (memberIds) => {
-    const offsets = memberIds.map((memberId, index) => {
-      const angle = index * 2.39996;
-      const distance = MEMBER_SPACING * Math.sqrt(index);
-      return { memberId, x: Math.cos(angle) * distance, y: Math.sin(angle) * distance };
-    });
-    return { offsets, radius: MEMBER_SPACING * Math.sqrt(memberIds.length) + CIRCLE_PADDING };
+  const layoutCircle = (memberIds, radiusOf) => {
+    // Each member's slot leaves room for her name under the avatar; slots pack tightly, biggest first.
+    const offsets = memberIds.map((memberId) => ({ memberId, radius: radiusOf(memberId) + NAME_ROOM }));
+    return { offsets, radius: pack(offsets, MEMBER_GAP) + CIRCLE_PADDING };
   };
 
-  // Places items (biggest first) along a spiral from the centre, each at the first spot that overlaps
+  // Places items (biggest first) on rings outward from the centre, each at the first spot that overlaps
   // none placed so far, and returns the radius of the whole pack around its centre.
   const pack = (items, gap) => {
     const placed = [];
+    const fits = (item, x, y) => placed.every((other) => Math.hypot(other.x - x, other.y - y) >= other.radius + item.radius + gap);
     [...items].sort((first, second) => second.radius - first.radius).forEach((item) => {
-      for (let step = 0; ; step += 1) {
-        const x = Math.cos(step * 0.35) * step * 6;
-        const y = Math.sin(step * 0.35) * step * 6;
-        if (placed.every((other) => Math.hypot(other.x - x, other.y - y) >= other.radius + item.radius + gap)) {
-          placed.push(Object.assign(item, { x, y }));
-          break;
+      // Rings outward from the centre, with spots on each ring spaced a tenth of the item's size apart.
+      const step = Math.max(2, item.radius / 10);
+      for (let distance = 0; !placed.includes(item); distance += step) {
+        const spots = Math.max(1, Math.ceil((2 * Math.PI * distance) / step));
+        for (let spot = 0; spot < spots; spot += 1) {
+          const angle = (2 * Math.PI * spot) / spots;
+          const x = Math.cos(angle) * distance;
+          const y = Math.sin(angle) * distance;
+          if (fits(item, x, y)) {
+            placed.push(Object.assign(item, { x, y }));
+            break;
+          }
         }
       }
+    });
+    // Centre the pack on its bounding box, so two or three items don't sit lopsided in their circle.
+    const centerX = (Math.min(...placed.map((item) => item.x - item.radius)) + Math.max(...placed.map((item) => item.x + item.radius))) / 2;
+    const centerY = (Math.min(...placed.map((item) => item.y - item.radius)) + Math.max(...placed.map((item) => item.y + item.radius))) / 2;
+    placed.forEach((item) => {
+      item.x -= centerX;
+      item.y -= centerY;
     });
     return Math.max(...placed.map((item) => Math.hypot(item.x, item.y) + item.radius));
   };
@@ -106,6 +119,10 @@
   const render = (data) => {
     const members = new Map(data.members.map((member) => [member.member_pocket_id, member]));
     const maxTeammateTie = Math.max(...data.members.map((member) => member.closest_teammate));
+    // The more she interacts with her closest teammate, the bigger her avatar.
+    data.members.forEach((member) => {
+      member.r = 14 + 12 * Math.sqrt(member.closest_teammate / maxTeammateTie);
+    });
     const maxWeight = Math.max(...data.links.map((link) => link.weight));
     // A circle goes to the group most of its members are in, then to that group's most common team.
     // A tie prefers a regular team to trainees, since trainees moved between groups (like 谭思慧,
@@ -123,7 +140,7 @@
       const teamKey = [...teamCounts.entries()]
         .filter(([key]) => key.startsWith(`${groupName} `))
         .reduce((best, entry) => (entry[1] > best[1] || (entry[1] === best[1] && best[0].endsWith("预备生")) ? entry : best))[0];
-      return { index, memberIds: circle.members, teamKey, groupName, ...layoutCircle(circle.members) };
+      return { index, memberIds: circle.members, teamKey, groupName, ...layoutCircle(circle.members, (memberId) => members.get(memberId).r) };
     });
     const teams = placeCircles(circles);
     const groupColorOf = (groupName) => GROUP_COLORS[groupName] || OTHER_COLOR;
@@ -133,8 +150,6 @@
       const member = members.get(offset.memberId);
       member.x = circle.x + offset.x;
       member.y = circle.y + offset.y;
-      // The more she interacts with her closest teammate, the bigger her avatar.
-      member.r = 8 + 14 * Math.sqrt(member.closest_teammate / maxTeammateTie);
     }));
 
     const defs = element("defs", {}, svg);
@@ -146,25 +161,25 @@
     element("feTurbulence", { type: "fractalNoise", baseFrequency: "0.008", numOctaves: "3", seed: "48", result: "noise" }, ink);
     element("feDisplacementMap", { in: "SourceGraphic", in2: "noise", scale: "70", xChannelSelector: "R", yChannelSelector: "G", result: "ragged" }, ink);
     element("feGaussianBlur", { in: "ragged", stdDeviation: "9" }, ink);
-    // Faint light grain on the dark ground, like ink-stained silk.
-    const paper = element("filter", { id: "circle-paper" }, defs);
-    element("feTurbulence", { type: "fractalNoise", baseFrequency: "0.9", numOctaves: "2", seed: "7" }, paper);
-    element("feColorMatrix", { values: "0 0 0 0 0.9  0 0 0 0 0.88  0 0 0 0 0.95  0 0 0 0.05 0" }, paper);
 
     const territoryLayer = element("g", {}, svg);
     teams.forEach((team, teamKey) => {
       // Group opacity, not per-shape opacity, so overlapping circles of one team read as a single wash.
       // Territories take the group's ink, so each group reads as one coloured region; teams show in the rings.
-      const wash = element("g", { class: "circle-territory", fill: groupColorOf(team.groupName), filter: "url(#circle-ink)" }, territoryLayer);
+      const wash = element("g", { opacity: 0.3, fill: groupColorOf(team.groupName), filter: "url(#circle-ink)" }, territoryLayer);
       // The team's whole patch plus a swell around each circle gives one irregular region per team.
       element("circle", { cx: team.x, cy: team.y, r: team.radius + TERRITORY_MARGIN / 2 }, wash);
       team.circles.forEach((circle) => element("circle", { cx: circle.x, cy: circle.y, r: circle.radius + TERRITORY_MARGIN }, wash));
     });
     const bubbleLayer = element("g", {}, svg);
+    // Team names sit in the middle of their territory, behind the circles, like names on a map;
+    // with circles packed tightly there is no free space above a territory for them.
     teams.forEach((team, teamKey) => {
-      const top = Math.min(...team.circles.map((circle) => circle.y - circle.radius));
-      const label = element("text", { class: "circle-territory-label", x: team.x, y: Math.min(top - 24, team.y - team.radius + 10), fill: inkOf.get(teamKey) }, bubbleLayer);
-      label.textContent = teamKey;
+      const label = element("text", {
+        class: "circle-territory-label", x: team.x, y: team.y, fill: inkOf.get(teamKey),
+        "font-size": Math.max(36, Math.min(90, team.radius / 3)),
+      }, bubbleLayer);
+      label.textContent = teamKey.replace(" TEAM ", " ");
     });
     const linkLayer = element("g", { class: "circle-links" }, svg);
     const nodeLayer = element("g", {}, svg);
@@ -209,8 +224,8 @@
       label.textContent = member.name;
       if (isTeamLeader(member)) {
         const seal = element("g", { class: "circle-seal" }, group);
-        element("rect", { x: member.x - 22, y: member.y + member.r + 15, width: 44, height: 13, rx: 2 }, seal);
-        element("text", { x: member.x, y: member.y + member.r + 24.5 }, seal).textContent = "队内最紧密";
+        element("rect", { x: member.x - 22, y: member.y - member.r - 12, width: 44, height: 13, rx: 2 }, seal);
+        element("text", { x: member.x, y: member.y - member.r - 2.5 }, seal).textContent = "队内最紧密";
       }
       nodeElements.set(member.member_pocket_id, group);
       const option = document.createElement("option");
@@ -218,14 +233,47 @@
       nameList.appendChild(option);
     });
 
+    // The ink filter is slow to redraw on every pan and zoom (phones lagged), so the territories are
+    // painted once into a picture and the picture moves instead. If the browser won't let the
+    // picture be read back, the live filtered layer simply stays.
+    const paintTerritories = () => {
+      const box = territoryLayer.getBBox();
+      const margin = 160;
+      const area = { x: box.x - margin, y: box.y - margin, w: box.width + margin * 2, h: box.height + margin * 2 };
+      const pixelsPerUnit = Math.min(1, TERRITORY_PICTURE_PIXELS / Math.max(area.w, area.h));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(area.w * pixelsPerUnit);
+      canvas.height = Math.round(area.h * pixelsPerUnit);
+      const source = new Image();
+      source.onload = () => {
+        canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+        let pictureUrl;
+        try {
+          pictureUrl = canvas.toDataURL("image/png");
+        } catch {
+          return;
+        }
+        const picture = element("image", { href: pictureUrl, x: area.x, y: area.y, width: area.w, height: area.h, preserveAspectRatio: "none" });
+        svg.replaceChild(picture, territoryLayer);
+      };
+      source.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+        `<svg xmlns="${SVG_NS}" width="${canvas.width}" height="${canvas.height}" viewBox="${area.x} ${area.y} ${area.w} ${area.h}">`
+        + `<defs>${ink.outerHTML}</defs>${territoryLayer.innerHTML}</svg>`);
+    };
+    paintTerritories();
+
     const fullView = fitBox(data.members, 160);
-    // Paper grain under everything, three map-widths wide so panning past the edge still shows paper.
-    svg.insertBefore(element("rect", {
-      x: fullView.x - fullView.w, y: fullView.y - fullView.h, width: fullView.w * 3, height: fullView.h * 3,
-      filter: "url(#circle-paper)",
-    }), territoryLayer);
     let view = { ...fullView };
-    const applyView = () => svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+    // Moves batch into one viewBox change per frame, so a fast drag doesn't queue up redraws.
+    let frameRequested = false;
+    const applyView = () => {
+      if (frameRequested) return;
+      frameRequested = true;
+      requestAnimationFrame(() => {
+        frameRequested = false;
+        svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+      });
+    };
     const zoomAround = (factor, centerX, centerY) => {
       const width = Math.min(fullView.w * 3, Math.max(MIN_VIEW_WIDTH, view.w * factor));
       const scale = width / view.w;

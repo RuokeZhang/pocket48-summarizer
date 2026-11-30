@@ -466,6 +466,14 @@ def test_friend_circles_groups_members_who_interact_with_each_other():
         member("4", "恩", [partner("林", 52)]),
     ])
     assert sorted(sorted(circle["members"]) for circle in hub["circles"]) == [["1", "2"], ["3", "4"]]
+
+    # The site owner says 林舒晴 and 陈俞希 belong together, even though 李子忻 talks to 陈俞希 more.
+    joined = friend_circles([
+        member("1", "陈俞希", [partner("李子忻", 265), partner("林舒晴", 243)]),
+        member("2", "李子忻", [partner("陈俞希", 265)]),
+        member("3", "林舒晴", [partner("陈俞希", 243)]),
+    ])
+    assert sorted(sorted(circle["members"]) for circle in joined["circles"]) == [["1", "3"], ["2"]]
     assert "7" not in {row["member_pocket_id"] for row in result["members"]}
     assert {"source": "1", "target": "2", "weight": 50} in result["links"]
     first = next(row for row in result["members"] if row["member_pocket_id"] == "1")
