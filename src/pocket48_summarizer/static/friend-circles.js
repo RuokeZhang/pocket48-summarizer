@@ -8,16 +8,20 @@
   const TEAM_GAP = 50;
   const GROUP_GAP = 110;
   const TERRITORY_MARGIN = 40;
-  // Ink colours for each group; teams in a group take turns at lighter and darker washes of it.
-  const GROUP_INKS = {
-    SNH48: ["#3d5a80", "#52708f", "#2f4a6b", "#6a86a3", "#46627f"],
-    GNZ48: ["#a8503a", "#bd6a4f", "#8f412e", "#c98363", "#9d5a46"],
-    BEJ48: ["#a07d3b", "#b69252", "#87692f", "#c3a468"],
-    CKG48: ["#4f7d5c", "#638f6e", "#3f6a4b", "#7ba184"],
-    CGT48: ["#6d5a8a", "#806d9c", "#5a4a75", "#9483ad"],
-    IDFT: ["#3f7f7a", "#559590"],
+  // Official colours from the team and group styles on snh48.com (t_*_color and *_box .col_bg).
+  // Trainees have no colour of their own and use their group's; IDFT isn't on the site.
+  const TEAM_COLORS = {
+    "SNH48 TEAM SII": "#8fcbea", "SNH48 TEAM NII": "#ae86ba", "SNH48 TEAM HII": "#f39800", "SNH48 TEAM X": "#a9cc26",
+    "BEJ48 TEAM B": "#e6356c", "BEJ48 TEAM E": "#24b7b5", "BEJ48 TEAM J": "#006ab7",
+    "GNZ48 TEAM G": "#abca11", "GNZ48 TEAM NIII": "#f4d020", "GNZ48 TEAM Z": "#ea627b",
+    "CKG48 TEAM C": "#ffba07", "CKG48 TEAM K": "#f6564b",
+    "CGT48 TEAM CII": "#e60000", "CGT48 TEAM GII": "#00559b",
   };
-  const OTHER_INKS = ["#6b665e", "#827c72"];
+  const GROUP_COLORS = {
+    SNH48: "#63caf3", BEJ48: "#f86e8e", GNZ48: "#7abe2b", CGT48: "#db4e50", CKG48: "#ffcc5a", IDFT: "#3f7f7a",
+  };
+  const OTHER_COLOR = "#827c72";
+  const PICKER_GROUP_ORDER = ["SNH48", "GNZ48", "BEJ48"];
   const MIN_VIEW_WIDTH = 120;
   const FOCUS_MIN_WIDTH = 360;
 
@@ -122,16 +126,9 @@
       return { index, memberIds: circle.members, teamKey, groupName, ...layoutCircle(circle.members) };
     });
     const teams = placeCircles(circles);
-    const inkOf = new Map();
-    const teamsByGroup = new Map();
-    // Every member's own team gets an ink, including teams whose members all sit in other teams' circles.
-    [...new Set(data.members.map((member) => `${member.group_name} ${member.team_name}`))].sort().forEach((teamKey) => {
-      const groupName = teamKey.split(" ")[0];
-      const used = teamsByGroup.get(groupName) || 0;
-      const inks = GROUP_INKS[groupName] || OTHER_INKS;
-      inkOf.set(teamKey, inks[used % inks.length]);
-      teamsByGroup.set(groupName, used + 1);
-    });
+    const groupColorOf = (groupName) => GROUP_COLORS[groupName] || OTHER_COLOR;
+    const inkOf = new Map([...new Set(data.members.map((member) => `${member.group_name} ${member.team_name}`))]
+      .map((teamKey) => [teamKey, TEAM_COLORS[teamKey] || groupColorOf(teamKey.split(" ")[0])]));
     circles.forEach((circle) => circle.offsets.forEach((offset) => {
       const member = members.get(offset.memberId);
       member.x = circle.x + offset.x;
@@ -149,15 +146,16 @@
     element("feTurbulence", { type: "fractalNoise", baseFrequency: "0.008", numOctaves: "3", seed: "48", result: "noise" }, ink);
     element("feDisplacementMap", { in: "SourceGraphic", in2: "noise", scale: "70", xChannelSelector: "R", yChannelSelector: "G", result: "ragged" }, ink);
     element("feGaussianBlur", { in: "ragged", stdDeviation: "9" }, ink);
+    // Faint light grain on the dark ground, like ink-stained silk.
     const paper = element("filter", { id: "circle-paper" }, defs);
     element("feTurbulence", { type: "fractalNoise", baseFrequency: "0.9", numOctaves: "2", seed: "7" }, paper);
-    element("feColorMatrix", { values: "0 0 0 0 0.45  0 0 0 0 0.4  0 0 0 0 0.33  0 0 0 0.16 0" }, paper);
+    element("feColorMatrix", { values: "0 0 0 0 0.9  0 0 0 0 0.88  0 0 0 0 0.95  0 0 0 0.05 0" }, paper);
 
     const territoryLayer = element("g", {}, svg);
     teams.forEach((team, teamKey) => {
       // Group opacity, not per-shape opacity, so overlapping circles of one team read as a single wash.
       // Territories take the group's ink, so each group reads as one coloured region; teams show in the rings.
-      const wash = element("g", { class: "circle-territory", fill: (GROUP_INKS[team.groupName] || OTHER_INKS)[0], filter: "url(#circle-ink)" }, territoryLayer);
+      const wash = element("g", { class: "circle-territory", fill: groupColorOf(team.groupName), filter: "url(#circle-ink)" }, territoryLayer);
       // The team's whole patch plus a swell around each circle gives one irregular region per team.
       element("circle", { cx: team.x, cy: team.y, r: team.radius + TERRITORY_MARGIN / 2 }, wash);
       team.circles.forEach((circle) => element("circle", { cx: circle.x, cy: circle.y, r: circle.radius + TERRITORY_MARGIN }, wash));
@@ -185,6 +183,16 @@
       }, linkLayer);
       return { link, line };
     });
+    // In each team, the member with the highest team score (closest to the whole team) gets a seal.
+    const teamKeyOf = (member) => `${member.group_name} ${member.team_name}`;
+    const teamLeaders = new Map();
+    data.members.forEach((member) => {
+      const leader = teamLeaders.get(teamKeyOf(member));
+      if (member.team_score > 0 && (!leader || member.team_score > leader.team_score)) teamLeaders.set(teamKeyOf(member), member);
+    });
+    const isTeamLeader = (member) => teamLeaders.get(teamKeyOf(member)) === member;
+    const teamScoreText = (member) => `队友平均亲密度 ${Math.round(member.team_score * 100)}%，和 ${member.teammates} 位队友里的 ${member.teammates_known} 位有来往`;
+
     const nodeElements = new Map();
     data.members.forEach((member) => {
       const group = element("g", { class: "circle-node", "data-member": member.member_pocket_id, tabindex: "0" }, nodeLayer);
@@ -199,6 +207,11 @@
       }
       const label = element("text", { x: member.x, y: member.y + member.r + 11 }, group);
       label.textContent = member.name;
+      if (isTeamLeader(member)) {
+        const seal = element("g", { class: "circle-seal" }, group);
+        element("rect", { x: member.x - 22, y: member.y + member.r + 15, width: 44, height: 13, rx: 2 }, seal);
+        element("text", { x: member.x, y: member.y + member.r + 24.5 }, seal).textContent = "队内最紧密";
+      }
       nodeElements.set(member.member_pocket_id, group);
       const option = document.createElement("option");
       option.value = member.name;
@@ -227,17 +240,33 @@
         y: view.y + (clientY - box.top - box.height / 2) * scale + view.h / 2,
       };
     };
-    // rightInset keeps the target clear of the side panel, which covers the map's right edge on wide screens.
-    const showView = (target, rightInset = 0) => {
+    // The insets keep the target clear of the panel: a side panel on wide screens, a bottom sheet on phones.
+    const showView = (target, rightInset = 0, bottomInset = 0) => {
       const box = svg.getBoundingClientRect();
       const usableWidth = box.width - rightInset;
-      const width = Math.max(MIN_VIEW_WIDTH, target.w, target.h * usableWidth / box.height);
+      const usableHeight = box.height - bottomInset;
+      const width = Math.max(MIN_VIEW_WIDTH, target.w, target.h * usableWidth / usableHeight);
       const unitsPerPixel = width / usableWidth;
       view = {
-        x: target.x + target.w / 2 - width / 2, y: target.y + target.h / 2 - box.height * unitsPerPixel / 2,
+        x: target.x + target.w / 2 - width / 2, y: target.y + target.h / 2 - usableHeight * unitsPerPixel / 2,
         w: box.width * unitsPerPixel, h: box.height * unitsPerPixel,
       };
       applyView();
+    };
+
+    // One-sentence stories about each closest member, loaded when a member is opened.
+    const storyCache = new Map();
+    const showStories = (memberId) => {
+      if (!storyCache.has(memberId)) {
+        storyCache.set(memberId, fetch(`/api/friend-circles/stories/${encodeURIComponent(memberId)}`)
+          .then((response) => (response.ok ? response.json() : {}))
+          .catch(() => ({})));
+      }
+      storyCache.get(memberId).then((stories) => {
+        panel.querySelectorAll("[data-story-for]").forEach((line) => {
+          line.textContent = stories[line.dataset.storyFor] || "";
+        });
+      });
     };
 
     const focus = (memberId) => {
@@ -257,21 +286,31 @@
         const room = partner.room_to + partner.room_from;
         const danmaku = partner.danmaku_to + partner.danmaku_from;
         const parts = [room && `房间留言 ${room}`, danmaku && `弹幕 ${danmaku}`, partner.mention && `提到 ${partner.mention}`].filter(Boolean);
-        return `<li><button type="button" data-member="${escapeHtml(partner.member_pocket_id)}">${escapeHtml(members.get(partner.member_pocket_id).name)}</button>`
-          + `<span>${partner.total.toLocaleString()} 次<small>${parts.join(" · ")}</small></span></li>`;
+        return `<li><div class="circle-partner-head"><button type="button" data-member="${escapeHtml(partner.member_pocket_id)}">${escapeHtml(members.get(partner.member_pocket_id).name)}</button>`
+          + `<span>${partner.total.toLocaleString()} 次<small>${parts.join(" · ")}</small></span></div>`
+          + `<p class="circle-story" data-story-for="${escapeHtml(partner.member_pocket_id)}"></p></li>`;
       });
       panel.innerHTML = `<button type="button" class="circle-panel-close" aria-label="关闭">×</button>`
         + `<h2>${escapeHtml(member.name)}</h2><p class="report-hint">${escapeHtml(`${member.group_name} ${member.team_name}`)}</p>`
+        + (member.teammates
+          ? `<p class="${isTeamLeader(member) ? "circle-panel-seal" : "report-hint"}">${isTeamLeader(member) ? `${escapeHtml(member.team_name)} 里和全队关系最好的人。` : ""}${teamScoreText(member)}</p>`
+          : "")
         + `<h3>最亲近的成员</h3><ol>${partnerRows.join("")}</ol>`
         + `<h3>同一个圈</h3><p>${circleNames.length ? escapeHtml(circleNames.join("、")) : "她和圈里大多数人都没有来往，单独一个人。"}</p>`
         + `<a class="circle-panel-link" href="/report/member/${encodeURIComponent(member.member_pocket_id)}">看她的成员年报 →</a>`;
       panel.hidden = false;
-      const panelCoversMap = getComputedStyle(panel).position === "absolute";
+      showStories(memberId);
+      const panelPosition = getComputedStyle(panel).position;
+      // On phones the panel is a sheet fixed to the bottom of the screen: bring the map to the top
+      // first, then keep her circle above the sheet.
+      if (panelPosition === "fixed") svg.scrollIntoView({ block: "start" });
+      const sheetOverlap = panelPosition === "fixed"
+        ? Math.max(0, svg.getBoundingClientRect().bottom - panel.getBoundingClientRect().top) : 0;
       // Zoom to her own circle; a member alone gets some room around her so it doesn't zoom in too far.
       const circleBox = fitBox([{ x: circle.x, y: circle.y, r: circle.radius }], 40);
       const focusWidth = Math.max(circleBox.w, FOCUS_MIN_WIDTH);
       showView({ x: circle.x - focusWidth / 2, y: circle.y - focusWidth / 2, w: focusWidth, h: focusWidth },
-               panelCoversMap ? panel.offsetWidth + 24 : 0);
+               panelPosition === "absolute" ? panel.offsetWidth + 24 : 0, sheetOverlap);
     };
     const clearFocus = () => {
       svg.classList.remove("is-focused");
@@ -279,6 +318,55 @@
       linkElements.forEach(({ line }) => line.classList.remove("is-highlighted"));
       panel.hidden = true;
     };
+
+    // Avatar picker: every member by team; a tap jumps to her circle on the map.
+    const picker = document.querySelector("#circle-picker");
+    // Same order as the member report list: SNH48, GNZ48, BEJ48, then the rest; inside a group,
+    // teams follow the letters of the group's name (SNH48: SII, NII, HII, then X), trainees last.
+    const teamPosition = (teamKey) => {
+      const [groupName, ...teamWords] = teamKey.split(" ");
+      const teamName = teamWords.join(" ");
+      const groupIndex = PICKER_GROUP_ORDER.indexOf(groupName);
+      const letterIndex = groupName.indexOf(teamName.replace(/^TEAM /, "").slice(0, 1));
+      const teamIndex = teamName === "预备生" ? groupName.length + 1 : letterIndex >= 0 ? letterIndex : groupName.length;
+      return [groupIndex >= 0 ? groupIndex : PICKER_GROUP_ORDER.length, groupName, teamIndex, teamName];
+    };
+    const comparePositions = (first, second) => {
+      for (let index = 0; index < first.length; index += 1) {
+        if (first[index] < second[index]) return -1;
+        if (first[index] > second[index]) return 1;
+      }
+      return 0;
+    };
+    [...new Set(data.members.map(teamKeyOf))]
+      .sort((first, second) => comparePositions(teamPosition(first), teamPosition(second)))
+      .forEach((teamKey) => {
+      const section = document.createElement("section");
+      const heading = document.createElement("h3");
+      heading.textContent = teamKey;
+      heading.style.color = inkOf.get(teamKey);
+      section.appendChild(heading);
+      data.members.filter((member) => teamKeyOf(member) === teamKey)
+        .sort((first, second) => second.team_score - first.team_score)
+        .forEach((member) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.member = member.member_pocket_id;
+          button.style.setProperty("--ring", inkOf.get(teamKey));
+          button.innerHTML = (member.has_avatar
+            ? `<img src="/api/member-reports/${encodeURIComponent(member.member_pocket_id)}/avatar" alt="" loading="lazy">`
+            : `<span class="circle-picker-initial">${escapeHtml(member.name.slice(0, 1))}</span>`)
+            + `<span>${escapeHtml(member.name)}</span>`;
+          section.appendChild(button);
+        });
+      picker.appendChild(section);
+    });
+    picker.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-member]");
+      if (!button) return;
+      focus(button.dataset.member);
+      if (getComputedStyle(panel).position !== "fixed") svg.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
 
     panel.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -341,10 +429,31 @@
         pinchDistance = distance;
       }
     });
+    // A double tap or double click zooms to the circle nearest the spot, measured edge to edge.
+    const zoomToNearestCircle = (point) => {
+      const nearest = circles.reduce((best, circle) => {
+        const gap = Math.hypot(circle.x - point.x, circle.y - point.y) - circle.radius;
+        return !best || gap < best.gap ? { circle, gap } : best;
+      }, null).circle;
+      const width = Math.max(nearest.radius * 2 + 80, FOCUS_MIN_WIDTH);
+      const panelPosition = panel.hidden ? "" : getComputedStyle(panel).position;
+      const sheetOverlap = panelPosition === "fixed"
+        ? Math.max(0, svg.getBoundingClientRect().bottom - panel.getBoundingClientRect().top) : 0;
+      showView({ x: nearest.x - width / 2, y: nearest.y - width / 2, w: width, h: width },
+               panelPosition === "absolute" ? panel.offsetWidth + 24 : 0, sheetOverlap);
+    };
+    let lastTap = null;
     const release = (event) => {
       pointers.delete(event.pointerId);
       pinchDistance = 0;
       if (event.type === "pointerup" && pointers.size === 0 && travelled < 6) {
+        const now = event.timeStamp;
+        if (lastTap && now - lastTap.time < 350 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 30) {
+          lastTap = null;
+          zoomToNearestCircle(toMapPoint(event.clientX, event.clientY));
+          return;
+        }
+        lastTap = { time: now, x: event.clientX, y: event.clientY };
         const node = document.elementFromPoint(event.clientX, event.clientY)?.closest(".circle-node");
         if (node) focus(node.dataset.member);
       }

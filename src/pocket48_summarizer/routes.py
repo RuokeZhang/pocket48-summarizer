@@ -2546,6 +2546,14 @@ async def friend_circles_page(request: Request) -> Response:
     )
 
 
+@router.get("/api/friend-circles/stories/{pocket_id}")
+async def friend_circle_stories(request: Request, pocket_id: str) -> Response:
+    # Fetched when a member is opened, so the map's first load stays small.
+    stories = request.app.state.annual_reports.member_pair_stories(pocket_id) if pocket_id.isdigit() else {}
+    return Response(json.dumps(stories, ensure_ascii=False), media_type="application/json",
+                    headers={"Cache-Control": "public, max-age=300"})
+
+
 @router.get("/api/friend-circles")
 async def friend_circles_data(request: Request) -> Response:
     circles = friend_circles(request.app.state.annual_reports.member_partner_lists())

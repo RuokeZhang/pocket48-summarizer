@@ -3301,7 +3301,7 @@ code { color: #d4c8ff; }
 .report-admin-stats div { padding: 12px 18px; border: 1px solid #2b303d; border-radius: 14px; background: rgba(255, 255, 255, .03); }
 .report-admin-stats strong { display: block; font-size: 24px; }
 .report-admin-stats span { color: #9299aa; font-size: 13px; }
-.report-tabs { display: flex; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 22px; padding: 6px; border: 1px solid #2b303d; border-radius: 999px; background: rgba(255, 255, 255, .03); }
+.report-tabs { display: flex; gap: 6px; width: fit-content; max-width: 100%; box-sizing: border-box; overflow-x: auto; scrollbar-width: none; margin: 0 0 22px; padding: 6px; border: 1px solid #2b303d; border-radius: 999px; background: rgba(255, 255, 255, .03); }
 .report-tabs a { padding: 8px 18px; border-radius: 999px; color: #c5cad6; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .report-tabs a.is-active { background: #ff5f8f; color: #11141c; }
 .report-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; max-width: 720px; margin: 0 auto 12px; }
@@ -3347,41 +3347,70 @@ code { color: #d4c8ff; }
   .account-actions { flex: 1 1 auto; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
   .account-actions::-webkit-scrollbar { display: none; }
   .account-actions > :first-child { margin-left: auto; }
-  .report-tabs a { padding: 8px 14px; }
+  .report-tabs a { padding: 8px 12px; }
   .report-history { padding: 14px 12px; }
   .report-table { font-size: 12px; }
   .report-table th, .report-table td { padding: 6px 4px; white-space: normal; }
 }
 
 .circle-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
-.circle-toolbar input { flex: 1 1 200px; min-width: 0; padding: 8px 12px; border: 1px solid #2b303d; border-radius: 10px; background: #151821; color: inherit; font: inherit; }
+.circle-toolbar #circle-search { flex: 1 1 200px; min-width: 0; padding: 8px 12px; border: 1px solid #2b303d; border-radius: 10px; background: #151821; color: inherit; font: inherit; }
 .circle-toolbar button { padding: 8px 14px; border: 1px solid #2b303d; border-radius: 10px; background: #1d212c; color: inherit; font: inherit; cursor: pointer; }
 .circle-stage { position: relative; }
-.circle-map { display: block; width: 100%; height: min(72vh, 720px); background: #efe6d3; border: 1px solid #2b303d; border-radius: 12px; touch-action: none; user-select: none; cursor: grab; }
-.circle-territory { opacity: 0.42; }
-.circle-territory-label { font-family: "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif; font-size: 58px; letter-spacing: 4px; text-anchor: middle; opacity: 0.85; }
-.circle-bubble { fill: rgba(255, 252, 244, 0.4); stroke: rgba(60, 50, 40, 0.3); stroke-width: 1.2; }
-.circle-bubble-label { fill: #6b6256; font-family: "Kaiti SC", "STKaiti", "KaiTi", serif; font-size: 16px; text-anchor: middle; }
-.circle-links line { stroke: #3b352e; stroke-opacity: 0.12; }
+.circle-map { display: block; width: 100%; height: min(72vh, 720px); background: #1b1c27; border: 1px solid #2b303d; border-radius: 12px; touch-action: none; user-select: none; cursor: grab; }
+.circle-territory { opacity: 0.3; }
+.circle-territory-label { font-size: 54px; font-weight: 800; letter-spacing: 2px; text-anchor: middle; stroke: rgba(14, 15, 22, 0.75); stroke-width: 2px; paint-order: stroke; }
+.circle-bubble { fill: rgba(16, 17, 25, 0.35); stroke: rgba(230, 226, 240, 0.18); stroke-width: 1.2; }
+.circle-bubble-label { fill: #a9a3b8; font-size: 15px; font-weight: 600; text-anchor: middle; }
+.circle-links line { stroke: #d8d3e6; stroke-opacity: 0.1; }
 .circle-node { cursor: pointer; }
-.circle-node circle { stroke: #f4ede0; stroke-width: 1; }
-.circle-node text { fill: #2b2620; font-size: 9px; text-anchor: middle; pointer-events: none; }
+.circle-node circle { stroke: #1b1c27; stroke-width: 1; }
+.circle-node text { fill: #e6e2ee; font-size: 9px; text-anchor: middle; pointer-events: none; }
 .circle-map.is-focused .circle-node { opacity: 0.18; }
 .circle-map.is-focused .circle-node.is-selected, .circle-map.is-focused .circle-node.is-partner { opacity: 1; }
-.circle-map.is-focused .circle-links line { stroke-opacity: 0.05; }
-.circle-map.is-focused .circle-links line.is-highlighted { stroke: #b03a2e; stroke-opacity: 0.9; }
-.circle-node.is-selected circle { stroke: #b03a2e; stroke-width: 3; }
+.circle-map.is-focused .circle-links line { stroke-opacity: 0.04; }
+.circle-map.is-focused .circle-links line.is-highlighted { stroke: #ff6b5b; stroke-opacity: 0.9; }
+.circle-node.is-selected circle { stroke: #ff6b5b; stroke-width: 3; }
 .circle-panel { position: absolute; top: 12px; right: 12px; width: min(300px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 14px 16px; background: rgba(21, 24, 33, 0.95); border: 1px solid #2b303d; border-radius: 12px; }
 .circle-panel h2 { margin: 0 28px 2px 0; }
 .circle-panel h3 { margin: 14px 0 6px; font-size: 14px; color: #aab0bf; }
 .circle-panel ol { margin: 0; padding: 0; list-style: none; }
-.circle-panel li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid #2b303d; }
+.circle-panel li { padding: 8px 0; border-bottom: 1px solid #2b303d; }
+.circle-partner-head { display: flex; justify-content: space-between; gap: 10px; }
+.circle-story { position: relative; margin: 6px 0 2px; padding: 6px 10px 6px 26px; border-left: 2px solid #ff6b5b; border-radius: 0 8px 8px 0; background: linear-gradient(90deg, rgba(255, 107, 91, 0.12), rgba(255, 255, 255, 0.02)); color: #e3deec; font-size: 13px; line-height: 1.55; }
+.circle-story::before { content: "「"; position: absolute; top: 4px; left: 8px; color: #ff6b5b; font-size: 16px; }
+.circle-story:empty { display: none; }
 .circle-panel li button { padding: 0; border: 0; background: none; color: #ff8bad; font: inherit; cursor: pointer; text-align: left; }
 .circle-panel li span { text-align: right; white-space: nowrap; }
 .circle-panel li small { display: block; color: #8c93a6; font-size: 12px; }
 .circle-panel-close { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: #aab0bf; font-size: 22px; cursor: pointer; }
 .circle-panel-link { display: inline-block; margin-top: 14px; color: #ff8bad; }
 @media (max-width: 640px) {
-  .circle-map { height: 62vh; }
-  .circle-panel { position: relative; top: auto; right: auto; width: auto; max-height: none; margin-top: 12px; }
+  .circle-map { height: auto; aspect-ratio: 1 / 1.15; }
+  .circle-toolbar #circle-search { flex: 1 0 100%; }
+  .circle-toolbar button { flex: 1; }
+  .circle-panel li span { white-space: normal; }
+  .circle-panel { position: fixed; top: auto; right: 0; bottom: 0; left: 0; z-index: 30; width: auto; max-height: 46vh; background: #151821; padding-bottom: calc(14px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45); }
+  .circle-picker button { width: 54px; }
+}
+.circle-seal rect { fill: #b03a2e; }
+.circle-seal text { fill: #fbf3e4; font-size: 8px; font-weight: 700; letter-spacing: 0.5px; }
+.circle-panel-seal { margin: 8px 0 0; padding: 6px 10px; border: 1px solid #b03a2e; border-radius: 6px; color: #f0b3a8; font-size: 13px; }
+.circle-picker-wrap { margin: 4px 0 18px; }
+.circle-picker-wrap summary { cursor: pointer; font-weight: 600; }
+.circle-picker section { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 4px; padding: 10px 0; border-bottom: 1px solid #2b303d; }
+.circle-picker h3 { flex: 0 0 100%; margin: 0 0 2px; font-size: 14px; }
+.circle-picker button { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 58px; padding: 2px 0; border: 0; background: none; color: #c5cad6; font: inherit; font-size: 11px; cursor: pointer; }
+.circle-picker button img, .circle-picker-initial { width: 40px; height: 40px; border-radius: 50%; border: 3px solid var(--ring); object-fit: cover; }
+.circle-picker-initial { display: grid; place-items: center; background: #1d212c; font-size: 16px; }
+.circle-picker button > span:last-child { max-width: 58px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.circle-node:focus { outline: none; }
+.circle-rotate-hint { display: none; margin: 0 0 10px; color: #ff8bad; font-size: 14px; }
+@media (max-width: 640px) and (orientation: portrait) {
+  .circle-rotate-hint { display: block; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .circle-map { height: 88vh; }
+  .circle-panel { width: 230px; padding: 10px 12px; font-size: 13px; }
+  .circle-panel h2 { font-size: 18px; }
 }

@@ -2,7 +2,7 @@
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
   <script defer src="{{ url_for('static', path='/report.js') }}?v=20261129-28"></script>
-  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-9"></script>{% endif %}
+  {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261130-18"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <section class="report-page">
@@ -10,9 +10,9 @@
   <nav class="report-tabs" aria-label="年度报告">
     <a href="/report/member"{% if report_tab == "member" %} class="is-active" aria-current="page"{% endif %}>成员版</a>
     <a href="/report"{% if report_tab == "fan" %} class="is-active" aria-current="page"{% endif %}>粉丝版</a>
+    <a href="/report/circles"{% if report_tab == "circles" %} class="is-active" aria-current="page"{% endif %}>好友圈</a>
     <a href="/report/election"{% if report_tab == "election" %} class="is-active" aria-current="page"{% endif %}>总选分析</a>
     <a href="/report/interactions"{% if report_tab == "interactions" %} class="is-active" aria-current="page"{% endif %}>互动排行</a>
-    <a href="/report/circles"{% if report_tab == "circles" %} class="is-active" aria-current="page"{% endif %}>好友圈</a>
   </nav>
 {% endif %}
 {% if member_report %}
@@ -111,8 +111,8 @@
 {% elif report_tab == "circles" %}
   <div class="report-intro">
     <h1>好友圈</h1>
-    <p>两位成员互相去房间留言、去直播间发弹幕越多，连线越粗。经常互动的一群人会围成一个圈，圈里每个人都和一半以上的人有来往，只靠同一个朋友连起来的人不会算进同一个圈。滚轮或双指缩放，拖动平移；点一位成员，看她最亲近的好友。</p>
   </div>
+  <p class="circle-rotate-hint">手机横屏看，地图更大更清楚。</p>
   <div class="circle-toolbar">
     <input id="circle-search" type="search" list="circle-member-names" placeholder="搜索成员" aria-label="搜索成员">
     <datalist id="circle-member-names"></datalist>
@@ -125,7 +125,13 @@
     <aside id="circle-panel" class="circle-panel" hidden></aside>
   </div>
   <p id="circle-status" class="report-hint">正在读取好友圈……</p>
-  <p class="report-hint">统计 2026 年 1 月 1 日至今，每位成员只取互动最多的 10 位成员。圈是按互动多少自动分出来的，不代表真实的私下关系；直播弹幕按成员用过的昵称匹配，房间留言按账号匹配，可能有遗漏。数据来自口袋48公开回放弹幕和 msg48.org 公开房间存档。</p>
+  <p class="report-hint">双指或滚轮缩放，拖动平移，双击放大到最近的圈；点一位成员，看她最亲近的好友。</p>
+  <details class="circle-picker-wrap" open>
+    <summary>点头像，跳到她的好友圈</summary>
+    <p class="report-hint">按队排列，越靠前和全队的关系越好；每队最前面那位在图上盖着「队内最紧密」的章。</p>
+    <div id="circle-picker" class="circle-picker"></div>
+  </details>
+  <p class="report-hint">两位成员互相去房间留言、去直播间发弹幕越多，连线越粗。经常互动的一群人围成一个圈，圈里每个人都和一半以上的人有来往，只靠同一个朋友连起来的人不算同一个圈。统计 2026 年 1 月 1 日至今，每位成员只取互动最多的 10 位成员。「队友平均亲密度」看的是和全队的关系：和每位队友的互动满 30 次算 100%，不满按比例算，再对全队取平均，所以只和一位队友特别要好不会排得很高。圈是按互动多少自动分出来的，不代表真实的私下关系；直播弹幕按成员用过的昵称匹配，房间留言按账号匹配，可能有遗漏。数据来自口袋48公开回放弹幕和 msg48.org 公开房间存档。</p>
 {% elif report_tab == "election" %}
   {% macro reading(correlation, higher, lower) %}{% if correlation.p < 0.05 %}{{ higher if correlation.rho > 0 else lower }}{% else %}看不出明显关系{% endif %}{% endmacro %}
   {% macro correlation_table(correlations, higher, lower) %}

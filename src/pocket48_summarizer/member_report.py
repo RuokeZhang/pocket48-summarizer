@@ -520,6 +520,8 @@ def interaction_rankings(interactions: dict[str, dict[str, dict[str, Counter]]],
 
 
 FRIEND_CIRCLE_MIN_TIE = 5
+# A teammate she interacted with this many times or more counts as fully close in her team score.
+FRIEND_CIRCLE_FULL_TEAM_TIE = 30
 # Placed on the friend-circle map with the team they actually perform with, per the site owner.
 FRIEND_CIRCLE_TEAM_OVERRIDES = {"左婧媛": ("SNH48", "TEAM X"), "林舒晴": ("SNH48", "TEAM HII")}
 
@@ -581,12 +583,36 @@ def friend_circles(members: list[dict]) -> dict:
     closest_teammate = {member_id: max((weight for other_id, weight in neighbours[member_id].items()
                                         if team_of[other_id] == team_of[member_id]), default=0)
                         for member_id in neighbours}
+
+    # Team score: how close she is to her whole team, not to one friend. Each teammate counts
+    # min(1, interactions / FRIEND_CIRCLE_FULL_TEAM_TIE), so one huge friendship can't carry it, and
+    # the score is the average over all her teammates. Reports carry every partner's total in
+    # partner_totals; older ones only have the top partners.
+    pair_totals: dict[tuple[str, str], int] = dict(weights)
+    for member in members:
+        for other_id, total in (member.get("partner_totals") or {}).items():
+            if other_id in team_of and other_id != member["member_pocket_id"]:
+                pair = tuple(sorted((member["member_pocket_id"], other_id)))
+                pair_totals[pair] = max(pair_totals.get(pair, 0), total)
+    teammates = {member_id: [other_id for other_id in team_of if other_id != member_id and team_of[other_id] == team]
+                 for member_id, team in team_of.items()}
+
+    def team_tie(first_id: str, second_id: str) -> int:
+        return pair_totals.get(tuple(sorted((first_id, second_id))), 0)
+
+    team_score = {member_id: sum(min(1, team_tie(member_id, other_id) / FRIEND_CIRCLE_FULL_TEAM_TIE)
+                                 for other_id in others) / len(others) if others else 0
+                  for member_id, others in teammates.items()}
     return {
         "members": [
             {"member_pocket_id": member["member_pocket_id"], "name": member["name"],
              "group_name": team_of[member["member_pocket_id"]][0], "team_name": team_of[member["member_pocket_id"]][1],
              "has_avatar": member.get("has_avatar", False),
              "closest_teammate": closest_teammate[member["member_pocket_id"]],
+             "team_score": round(team_score[member["member_pocket_id"]], 3),
+             "teammates": len(teammates[member["member_pocket_id"]]),
+             "teammates_known": sum(1 for other_id in teammates[member["member_pocket_id"]]
+                                    if team_tie(member["member_pocket_id"], other_id) >= FRIEND_CIRCLE_MIN_TIE),
              "circle": circle_index[member["member_pocket_id"]], "strength": strength[member["member_pocket_id"]],
              "partners": partner_lists[member["member_pocket_id"]]}
             for member in members if member["member_pocket_id"] in circle_index
@@ -644,6 +670,7 @@ def build_member_report(
                    if start.isoformat() <= day <= end.isoformat())
 
     partners = []
+    partner_totals = {}
     for other_id in set().union(*(by_member.keys() for by_member in interactions.values())):
         other = partner_names.get(other_id)
         if other is None or other_id == member.pocket_id:
@@ -652,6 +679,8 @@ def build_member_report(
         for metric, by_member in interactions.items():
             row[metric] = interaction_total(by_member, other_id, current_start, current_end)
         row["total"] = sum(row[metric] for metric in interactions)
+        if row["total"]:
+            partner_totals[other_id] = row["total"]
         row["last_year_total"] = sum(interaction_total(by_member, other_id, previous_start, previous_end)
                                      for by_member in interactions.values())
         if row["total"] >= PARTNER_MIN_INTERACTIONS:
@@ -677,6 +706,8 @@ def build_member_report(
         "phrases": phrases,
         "ha": {"count": sum(text.count("哈") for text in texts), "longest": max(ha_runs, default=0)},
         "partners": partners[:PARTNER_TOP_N],
+        # Every member she interacted with this year, by pocket ID, for the friend-circle team scores.
+        "partner_totals": partner_totals,
         "mutual": {other_id: count for other_id in partner_names
                    if (count := sum(interaction_total(interactions[metric], other_id, current_start, current_end)
                                     for metric in MUTUAL_METRICS))},
@@ -1123,6 +1154,31 @@ async def scan(settings: Settings, member_ids: list[str], refresh: bool, reverse
         await msg48.close()
 
 
+# Nicknames members use for each other that no member index or glossary lists, from the site owner.
+EXTRA_MEMBER_ALIASES = {"禹佳蔚": ["🐟", "价位"]}
+
+
+def glossary_member_aliases(connection) -> dict[str, list[str]]:
+    aliases: dict[str, list[str]] = defaultdict(list)
+    for canonical_name, alias in connection.execute(
+        "SELECT c.canonical_name, a.alias FROM glossary_aliases a JOIN member_catalog c ON c.member_id = a.member_id "
+        "WHERE a.active = 1"
+    ):
+        aliases[canonical_name].append(alias)
+    return aliases
+
+
+def member_mention_names(member: ReportMember, glossary_aliases: dict[str, list[str]]) -> list[str]:
+    """Ways a member is named in messages: her name, the member index's nicknames, the glossary's,
+    pinyin initials of three letters or more (yjw), and EXTRA_MEMBER_ALIASES."""
+    names = {member.name, *EXTRA_MEMBER_ALIASES.get(member.name, []), *glossary_aliases.get(member.name, [])}
+    names.update(alias for alias in re.split(r"[、,，/\s]+", member.aliases) if len(alias) >= 2)
+    initials = "".join(re.findall(r"[A-Z]", member.pinyin)).lower()
+    if len(initials) >= 3:
+        names.add(initials)
+    return sorted(name for name in names if name)
+
+
 def _room_messages(rows: list[list]) -> list[RoomMessage]:
     return [RoomMessage(timestamp_ms, owner, nickname, msg_type, content)
             for timestamp_ms, owner, nickname, msg_type, content in rows]
@@ -1175,8 +1231,17 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
         by_name[member.name].append(member.pocket_id)
     # Two members sharing a name would make room owners ambiguous, so skip them.
     owner_ids = {name: ids[0] for name, ids in by_name.items() if len(ids) == 1}
-    name_pattern = re.compile("|".join(sorted((re.escape(name) for name in owner_ids if len(name) >= 2),
-                                              key=len, reverse=True)))
+    # Mentions count nicknames too (禹佳蔚 is also 小鱼, 🐟, 价位); a nickname two members share counts for neither.
+    with Database(settings.database_path).connect() as connection:
+        glossary_aliases = glossary_member_aliases(connection)
+    claimed_by: dict[str, set[str]] = defaultdict(set)
+    for member in scanned:
+        if member.name in owner_ids:
+            for alias in member_mention_names(member, glossary_aliases):
+                claimed_by[alias.casefold()].add(member.pocket_id)
+    mention_ids = {alias: next(iter(ids)) for alias, ids in claimed_by.items() if len(ids) == 1}
+    name_pattern = re.compile("|".join(sorted((re.escape(alias) for alias in mention_ids), key=len, reverse=True)),
+                              re.IGNORECASE)
     print(f"{len(scanned)}/{len(members)} in-group members scanned", flush=True)
 
     # Pass 1: room messages give nickname windows, room visits, mentions and
@@ -1205,9 +1270,9 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 continue
             if host_id == member.pocket_id:
                 own_texts.append(text)
-            for mentioned in set(name_pattern.findall(text)):
-                if owner_ids[mentioned] != member.pocket_id:
-                    interactions[member.pocket_id]["mention"][owner_ids[mentioned]][day] += 1
+            for mentioned_id in {mention_ids[alias.casefold()] for alias in name_pattern.findall(text)}:
+                if mentioned_id != member.pocket_id:
+                    interactions[member.pocket_id]["mention"][mentioned_id][day] += 1
         stride = max(1, len(own_texts) // BACKGROUND_TEXTS_PER_MEMBER)
         background.extend((member.pocket_id, text) for text in own_texts[::stride])
 
@@ -1263,6 +1328,8 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 catchphrase_candidates=load_archive(archive, member.pocket_id, "catchphrase_candidates"),
             )
             result["member_pocket_id"] = member.pocket_id
+            # One-sentence relationship stories with her partners, from scripts/member_pair_stories.py.
+            result["pair_stories"] = load_archive(archive, member.pocket_id, "pair_stories") or {}
             result["notes"] = {
                 "truncated_months": archived["truncated_months"],
                 "room_fans_scanned": room_fans is not None,

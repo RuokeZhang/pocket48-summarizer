@@ -488,11 +488,30 @@ def test_friend_circles_groups_members_who_interact_with_each_other():
     assert (lin["group_name"], lin["team_name"], lin["closest_teammate"]) == ("SNH48", "TEAM HII", 52)
 
 
+def test_friend_circles_team_score_rewards_ties_with_the_whole_team():
+    def member(pocket_id, name, partners, partner_totals=None):
+        return {"member_pocket_id": pocket_id, "name": name, "group_name": "SNH48", "team_name": "TEAM X",
+                "partners": partners, "partner_totals": partner_totals or {}}
+
+    result = friend_circles([
+        # 甲 knows all three teammates well; 乙 has one huge friend; 丙 and 丁 know only 甲.
+        member("1", "甲", [partner("乙", 40), partner("丙", 30)], {"2": 40, "3": 30, "4": 15}),
+        member("2", "乙", [partner("甲", 40), partner("戊", 900)]),
+        member("3", "丙", [partner("甲", 30)]),
+        member("4", "丁", [partner("甲", 15)]),
+        {**member("5", "戊", [partner("乙", 900)]), "team_name": "TEAM HII"},
+    ])
+    scores = {row["name"]: (row["team_score"], row["teammates_known"]) for row in result["members"]}
+    assert scores["甲"] == (round((1 + 1 + 0.5) / 3, 3), 3)
+    assert scores["乙"] == (round(1 / 3, 3), 1)
+    assert scores["丁"] == (round(0.5 / 3, 3), 1)
+
+
 def test_friend_circles_page_and_api(settings, repository):
     with repository.database.connect() as connection:
         for pocket_id, name, partners in (("1", "甲", [partner("乙", 5)]), ("2", "乙", [partner("甲", 5)])):
             result = {"kind": "member", "member_name": name, "group_name": "SNH48", "team_name": "TEAM X",
-                      "partners": partners}
+                      "partners": partners, "pair_stories": {"2": "常一起练舞"} if pocket_id == "1" else {}}
             connection.execute("INSERT INTO member_reports VALUES (?, '2026', ?, ?, '2026-11-30')",
                                (pocket_id, name, json.dumps(result, ensure_ascii=False)))
     app = create_app(settings, ApplicationServices(repository=repository))
@@ -500,4 +519,6 @@ def test_friend_circles_page_and_api(settings, repository):
         page = client.get("/report/circles").text
         assert 'href="/report/circles" class="is-active"' in page and "friend-circles.js" in page
         data = client.get("/api/friend-circles").json()
+        assert client.get("/api/friend-circles/stories/1").json() == {"2": "常一起练舞"}
+        assert client.get("/api/friend-circles/stories/999").json() == {}
     assert [circle["members"] for circle in data["circles"]] in ([["1", "2"]], [["2", "1"]])
