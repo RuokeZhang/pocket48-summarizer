@@ -1019,6 +1019,23 @@
         return yy;
       });
     }
+    if (report.life_stories && report.life_stories.length) {
+      section(false, (q, sy, label) => {
+        let yy = chapter(q, sy, false, label, "LIFE", `生活篇：${name}的${report.year}`, "",
+          "舞台之外的日子：大模型从房间消息里挑出的几件小事，优先写和队友之间的故事，可能有遗漏或偏差。") + 28;
+        report.life_stories.forEach((story) => {
+          const lines = wrap(q, story.text, CW - 100, 24);
+          const rowHeight = 44 + lines.length * 34 + 22;
+          rect(q, PAD + 76, yy, 4, rowHeight, C.creamLine);
+          rect(q, PAD + 72, yy + 10, 12, 12, C.pink);
+          text(q, `${Number(story.month.slice(5))}月`, PAD + 60, yy + 4, 24, C.pink, "right");
+          text(q, story.title, PAD + 100, yy, 30, C.ink);
+          lines.forEach((line, li) => text(q, line, PAD + 100, yy + 44 + li * 34, 24, C.inkMuted));
+          yy += rowHeight;
+        });
+        return yy;
+      });
+    }
     const moods = report.moods;
     if (moods && moods.sessions) {
       section(false, (q, sy, label) => {

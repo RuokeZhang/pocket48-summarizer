@@ -1426,6 +1426,8 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             result["member_pocket_id"] = member.pocket_id
             # One-sentence relationship stories with her partners, from scripts/member_pair_stories.py.
             result["pair_stories"] = load_archive(archive, member.pocket_id, "pair_stories") or {}
+            # The 生活篇: a few small stories from her year off stage, from scripts/member_life_stories.py.
+            result["life_stories"] = load_archive(archive, member.pocket_id, "life_stories") or []
             result["notes"] = {
                 "truncated_months": archived["truncated_months"],
                 "room_fans_scanned": room_fans is not None,
