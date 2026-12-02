@@ -604,3 +604,17 @@ switch_voice_monitor_release() {
   rm -f "$unit_backup"
   return 0
 }
+
+# Every deploy leaves a full release (about 130 MB) behind, and 122 of them once filled the disk.
+# Keep the releases a slot, the worker or the voice monitor points at, plus the newest few for rollback.
+prune_old_releases() {
+  local keep_newest="$1" release in_use
+  in_use="$(for link in "$SLOTS_DIR"/* "$WORKER_LINK" "$VOICE_MONITOR_LINK"; do
+    if [[ -L "$link" ]]; then readlink -f "$link"; fi
+  done)"
+  while IFS= read -r release; do
+    if ! grep -qxF "$release" <<<"$in_use"; then
+      rm -rf -- "$release"
+    fi
+  done < <(ls -1dt "$RELEASES_DIR"/*/ 2>/dev/null | sed 's:/$::' | tail -n +"$((keep_newest + 1))")
+}

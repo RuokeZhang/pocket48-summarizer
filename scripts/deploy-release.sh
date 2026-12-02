@@ -207,6 +207,8 @@ else
   fi
 fi
 
+prune_old_releases 3 || echo "Warning: could not prune old releases" >&2
+
 echo "Deployment complete"
 echo "  release: $short_commit"
 echo "  active slot: $standby_slot"
