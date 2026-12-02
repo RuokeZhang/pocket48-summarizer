@@ -70,6 +70,16 @@ def test_fan_identities_merge_a_renamed_fan_but_not_a_shared_nickname():
     assert "路人" not in account_by_name
 
 
+def test_top_by_account_merges_emoji_variants_of_a_fans_nickname():
+    from pocket48_summarizer.member_report import _top_by_account
+    account_by_name = {"獬廌_": "921059", "💚獬廌_🐟": "921059", "静心💚Sonic🐟": "5"}
+    newest_name = {"921059": "獬廌_", "5": "静心💚Sonic🐟"}
+    # 獬廌_💚 only appeared in danmaku; without emoji it matches only UID 921059's nicknames.
+    top = _top_by_account(Counter({"獬廌_": 8717, "獬廌_💚": 1450, "静心💚Sonic🐟": 2260}), account_by_name, newest_name)
+    assert top[0] == {"name": "獬廌_", "count": 10167}
+    assert [row["name"] for row in top] == ["獬廌_", "静心💚Sonic🐟"]
+
+
 def test_own_room_messages_claims_an_unnamed_busiest_room():
     messages = [
         RoomMessage(ms(2026, 4, 18), "未知房间", "SNH48-张婷婷", "TEXT", "早"),

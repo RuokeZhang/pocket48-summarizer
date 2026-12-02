@@ -18,6 +18,7 @@ import gzip
 import json
 import math
 import re
+import unicodedata
 import zlib
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
@@ -245,12 +246,27 @@ def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, li
     return account_by_name, {account_id: name for account_id, (_, name) in newest_name.items()}
 
 
+def nickname_core(nickname: str) -> str:
+    """A nickname without its emoji and decorations: 獬廌_💚 and 💚獬廌_🐟 both become 獬廌_."""
+    return "".join(character for character in unicodedata.normalize("NFKC", nickname)
+                   if character == "_" or unicodedata.category(character)[0] in "LN").casefold()
+
+
 def _top_by_account(counts: Counter, account_by_name: dict[str, str], newest_name: dict[str, str],
                     size: int = 5) -> list[dict]:
-    """_top with a renamed fan's nicknames added together under her newest one."""
+    """_top with a renamed fan's nicknames added together under her newest one. A danmaku
+    nickname seen with no account still joins one when, without emoji, it matches nicknames of
+    exactly one account (獬廌_💚 only ever showed in danmaku; 獬廌_ and 💚獬廌_🐟 are UID 921059)."""
+    accounts_by_core: dict[str, set[str]] = defaultdict(set)
+    for name, account_id in account_by_name.items():
+        if len(nickname_core(name)) >= 2:
+            accounts_by_core[nickname_core(name)].add(account_id)
     merged: Counter = Counter()
     for name, count in counts.items():
         account_id = account_by_name.get(name)
+        if account_id is None:
+            candidates = accounts_by_core.get(nickname_core(name), set())
+            account_id = next(iter(candidates)) if len(candidates) == 1 else None
         merged[newest_name[account_id] if account_id else name] += count
     return _top(merged, size)
 
