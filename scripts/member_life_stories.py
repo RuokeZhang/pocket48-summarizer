@@ -1,10 +1,9 @@
-"""The member report's 生活篇: three to five small stories from a member's year off stage.
+"""The member report's 生活篇: one small story from each month of a member's year off stage.
 
-Material for each member: the one-line summaries of her room-message sessions that the mood
-labeling wrote (data/research/<name>_gpt-6-luna.jsonl), kept to life topics such as food, games,
-trips and teammates; or, for members without labels, a sample of her own room messages. Her
-relationship stories with her closest members and the site owner's confirmed facts come along.
-Stories are stored in the archive as kind "life_stories": [{"month", "title", "text"}].
+Material for each member is her own words: a sample of each month's messages in her room and in
+other members' rooms, plus her relationship stories with her closest members and the site owner's
+confirmed facts. Months with too few messages get no story. Stories are stored in the archive as
+kind "life_stories": [{"month", "title", "text"}].
 
 Needs OPENAI_API_KEY.
 
@@ -36,25 +35,26 @@ from pocket48_summarizer.member_report import (  # noqa: E402
     REPORT_YEAR, _room_messages, archive_database, load_archive, own_room_messages, store_archive,
 )
 
-RESEARCH_DIR = Path("data/research")
-LIFE_TOPICS = {"日常生活", "饮食", "队友成员", "游戏娱乐", "外出旅行", "身体健康", "学习"}
-MAX_SESSION_LINES = 300
-MAX_MESSAGE_LINES = 250
+LINES_PER_MONTH = 60
+VISITS_PER_MONTH = 15
+MIN_LINES_PER_MONTH = 10
 MAX_TITLE_CHARS = 12
-MAX_TEXT_CHARS = 70
+MAX_TEXT_CHARS = 80
 
 SYSTEM_PROMPT = f"""你在帮粉丝网站给一位女子偶像团体成员写年报里的“生活篇”。
-输入是她{REPORT_YEAR}年在粉丝房间里的生活记录（每行是一段对话的概括，或她的原话，带日期），她和最亲近的成员之间的关系描述，以及站长确认过的事实。
-挑出 3 到 5 件最有画面感、最能代表她这一年生活的具体小事，优先写和队友之间有意思的故事，其次是吃喝玩乐、出行、生病养伤、学东西这类生活里的事；不写演出、直播、拉票这类工作。
-每件事写一个短标题（不超过 {MAX_TITLE_CHARS} 个字）和一两句话的正文（不超过 {MAX_TEXT_CHARS} 个字），注明发生在哪个月。
+输入按月份分组，是她{REPORT_YEAR}年自己发的原话：在自己粉丝房间里说的话，和去其他成员房间的留言；另外有她和最亲近的成员之间的关系描述，以及站长确认过的事实。
+给每个有材料的月份写一件最有画面感的生活小事：优先写和队友之间有意思的事，其次是吃喝玩乐、出行、生病养伤、学东西、宠物、家人这类生活里的事；不写演出、直播、拉票、打投这类工作，除非里面有好玩的生活细节。
+每件事写一个短标题（不超过 {MAX_TITLE_CHARS} 个字）和一两句话的正文（不超过 {MAX_TEXT_CHARS} 个字），要具体，写出她的原话、昵称或细节，不要写成“分享日常”“和粉丝聊天”这种空话。
 只写材料里看得出来的事，不编造，不猜测私下关系；队友的名字和昵称拿不准指谁就不要写；必须遵守站长确认过的事实。
-按时间先后排列。只输出 JSON：{{"stories": [{{"month": "{REPORT_YEAR}-03", "title": "...", "text": "..."}}]}}"""
+按月份先后排列，每个月最多一件。只输出 JSON：{{"stories": [{{"month": "{REPORT_YEAR}-03", "title": "...", "text": "..."}}]}}"""
 
 
 def check_stories(reply: dict) -> None:
     stories = reply["stories"]
-    if not isinstance(stories, list) or not 1 <= len(stories) <= 5:
-        raise ValueError("expected one to five stories")
+    if not isinstance(stories, list) or not 1 <= len(stories) <= 12:
+        raise ValueError("expected one to twelve stories")
+    if len({story.get("month") for story in stories}) != len(stories):
+        raise ValueError("more than one story in a month")
     for story in stories:
         if not (isinstance(story.get("month"), str) and story["month"].startswith(f"{REPORT_YEAR}-")
                 and isinstance(story.get("title"), str) and 0 < len(story["title"]) <= MAX_TITLE_CHARS
@@ -95,24 +95,28 @@ def main() -> None:
 
     prompts = []
     for member in targets:
-        sessions = []
-        labels_path = RESEARCH_DIR / f"{member.name}_gpt-6-luna.jsonl"
-        if labels_path.exists():
-            for line in labels_path.read_text(encoding="utf-8").splitlines():
-                label = json.loads(line)
-                if label["id"] >= YEAR_START_MS and LIFE_TOPICS & set(label["topics"]):
-                    sessions.append((label["id"], f"{china_time(label['id']).date()} [{'、'.join(label['topics'])}] {label['summary']}"))
-        if sessions:
-            record = sample(sorted(sessions), MAX_SESSION_LINES)
-        else:
-            rows = (load_archive(archive, member.pocket_id, "messages") or {"rows": []})["rows"]
-            messages = own_room_messages(member.name, _room_messages(rows), member_names)
-            texts = [(message.timestamp_ms, f"{china_time(message.timestamp_ms).date()} {room_message_text(message)}")
-                     for message in messages
-                     if message.timestamp_ms >= YEAR_START_MS and message.room_owner == member.name and room_message_text(message)]
-            record = sample(texts, MAX_MESSAGE_LINES)
-        if len(record) < 20:
-            print(f"{member.name}: only {len(record)} lines, skipped", flush=True)
+        rows = (load_archive(archive, member.pocket_id, "messages") or {"rows": []})["rows"]
+        messages = own_room_messages(member.name, _room_messages(rows), member_names)
+        own_by_month: dict[str, list] = {}
+        visits_by_month: dict[str, list] = {}
+        for message in messages:
+            text = room_message_text(message)
+            if message.timestamp_ms < YEAR_START_MS or not text:
+                continue
+            moment = china_time(message.timestamp_ms)
+            if message.room_owner == member.name:
+                own_by_month.setdefault(moment.strftime("%Y-%m"), []).append((message.timestamp_ms, f"{moment.date()} {text}"))
+            else:
+                visits_by_month.setdefault(moment.strftime("%Y-%m"), []).append(
+                    (message.timestamp_ms, f"{moment.date()} 去{message.room_owner}的房间：{text}"))
+        record = []
+        for month in sorted(set(own_by_month) | set(visits_by_month)):
+            lines = sample(own_by_month.get(month, []), LINES_PER_MONTH) + sample(visits_by_month.get(month, []), VISITS_PER_MONTH)
+            if len(lines) >= MIN_LINES_PER_MONTH:
+                record.append(f"【{month}】")
+                record.extend(line for _, line in sorted(lines))
+        if not record:
+            print(f"{member.name}: no month with enough messages, skipped", flush=True)
             continue
         partners, pair_stories = reports.get(member.pocket_id, ([], {}))
         friendships = [f"{partner['name']}：{pair_stories[partner['member_pocket_id']]}"
@@ -121,7 +125,7 @@ def main() -> None:
             "【站长确认过的事实，必须遵守】", *KNOWN_FACTS,
             f"【她是谁】{member.name}，{member.group_name} {member.team_name}",
             "【她和最亲近的成员】", *(friendships or ["（暂无）"]),
-            "【她的生活记录】", *(line for _, line in record),
+            "【她的原话，按月份】", *record,
         ])
         prompts.append((member, content))
     print(f"{len(prompts)} members have enough material", flush=True)

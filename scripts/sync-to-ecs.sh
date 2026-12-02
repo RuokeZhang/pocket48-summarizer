@@ -83,9 +83,10 @@ if [[ "$kept" -eq 0 ]]; then
 fi
 
 echo "== 2/4  Snapshot ECS DB (rollback safety) =="
+# Each snapshot is over 1 GB and they filled the server's disk, so only the newest two are kept.
 ssh -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new "$ECS_HOST" \
-  "sqlite3 '$ECS_DB' '.backup $remote_snapshot'"
-echo "  saved -> $ECS_HOST:$remote_snapshot"
+  "sqlite3 '$ECS_DB' '.backup $remote_snapshot' && ls -1t /tmp/pocket48-ecs-pre-push-*.sqlite3 | tail -n +3 | xargs -r rm -f"
+echo "  saved -> $ECS_HOST:$remote_snapshot (older snapshots beyond the newest two removed)"
 
 echo "== 3/4  Copy SQL to ECS =="
 scp -i "$SSH_KEY" "$push_sql_local" "$ECS_HOST:$push_sql_remote"
