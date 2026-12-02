@@ -221,6 +221,9 @@ def average_time_of_day(minutes_of_day: list[int]) -> str | None:
     return f"{mean_minutes // 60:02d}:{mean_minutes % 60:02d}"
 
 
+DELETED_ACCOUNT_NAME = "找不到用户"
+
+
 def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, list]],
                    room_gifts_by_month: dict[str, dict[str, list]],
                    live_ranks: dict[str, list[list]],
@@ -238,14 +241,21 @@ def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, li
             sightings.extend((month_ms, uid, entry[0]) for uid, entry in fans.items() if entry[0])
     for live_id, rows in (live_ranks or {}).items():
         sightings.extend((live_started.get(live_id, 0), user_id, user_name) for user_id, user_name, _ in rows if user_name)
+    # Old nicknames from the history are trusted only when distinctive: a name of one or two
+    # characters (狗, 小鱼) may well belong to someone outside these accounts too. 找不到用户 is
+    # what the archive shows for a deleted account, not a nickname.
     for account_id in {account_id for _, account_id, _ in sightings}:
         sightings.extend((first_used_ms, account_id, nickname)
-                         for nickname, first_used_ms in (nickname_history or {}).get(account_id, []) if nickname)
+                         for nickname, first_used_ms in (nickname_history or {}).get(account_id, [])
+                         if len(nickname_core(nickname)) > 2 and nickname != DELETED_ACCOUNT_NAME)
     accounts_by_name: dict[str, set[str]] = defaultdict(set)
     newest_name: dict[str, tuple[int, str]] = {}
     for seen_ms, account_id, nickname in sightings:
         accounts_by_name[nickname].add(account_id)
-        if account_id not in newest_name or seen_ms >= newest_name[account_id][0]:
+        # A deleted account shows as 找不到用户; name the fan by her last real nickname instead.
+        replaceable = account_id not in newest_name or newest_name[account_id][1] == DELETED_ACCOUNT_NAME
+        if nickname != DELETED_ACCOUNT_NAME and (replaceable or seen_ms >= newest_name[account_id][0]) \
+                or account_id not in newest_name:
             newest_name[account_id] = (seen_ms, nickname)
     account_by_name = {name: next(iter(ids)) for name, ids in accounts_by_name.items() if len(ids) == 1}
     return account_by_name, {account_id: name for account_id, (_, name) in newest_name.items()}

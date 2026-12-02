@@ -80,6 +80,10 @@ def test_fan_identities_use_the_archives_nickname_history():
     assert "别人" not in account_by_name
     assert newest_name["921059"] == "7885"
 
+    # A deleted account keeps her last real nickname rather than 找不到用户.
+    _, deleted = fan_identities(lives, {"2026-01": {"7": ["是爬爬呀sppy", 3]}, "2026-06": {"7": ["找不到用户", 1]}}, {}, {})
+    assert deleted["7"] == "是爬爬呀sppy"
+
 
 def test_top_by_account_merges_emoji_variants_of_a_fans_nickname():
     from pocket48_summarizer.member_report import _top_by_account
