@@ -70,6 +70,17 @@ def test_fan_identities_merge_a_renamed_fan_but_not_a_shared_nickname():
     assert "路人" not in account_by_name
 
 
+def test_fan_identities_use_the_archives_nickname_history():
+    lives = [["L1", ms(2026, 3, 1), "播", 3600, 1]]
+    room_fans = {"2026-01": {"921059": ["獬廌_", 3]}}
+    # 7885 only ever showed in danmaku; the archive says UID 921059 used it.
+    history = {"921059": [["7885", ms(2026, 2, 13)], ["獬廌_", ms(2024, 6, 20)]], "5": [["别人", ms(2026, 1, 1)]]}
+    account_by_name, newest_name = fan_identities(lives, room_fans, {}, {}, history)
+    assert account_by_name["7885"] == "921059"
+    assert "别人" not in account_by_name
+    assert newest_name["921059"] == "7885"
+
+
 def test_top_by_account_merges_emoji_variants_of_a_fans_nickname():
     from pocket48_summarizer.member_report import _top_by_account
     account_by_name = {"獬廌_": "921059", "💚獬廌_🐟": "921059", "静心💚Sonic🐟": "5"}

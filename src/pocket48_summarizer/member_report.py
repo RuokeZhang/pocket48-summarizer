@@ -223,11 +223,13 @@ def average_time_of_day(minutes_of_day: list[int]) -> str | None:
 
 def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, list]],
                    room_gifts_by_month: dict[str, dict[str, list]],
-                   live_ranks: dict[str, list[list]]) -> tuple[dict[str, str], dict[str, str]]:
+                   live_ranks: dict[str, list[list]],
+                   nickname_history: dict[str, list[list]] | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """Danmaku only carry nicknames, so one fan who renamed shows up as several. The room
-    archive and the live contribution boards pair nicknames with account ids; a nickname
-    seen with exactly one account is merged into it, under the account's newest nickname.
-    Returns (account id by nickname, newest nickname by account id)."""
+    archive, the live contribution boards and the archive's nickname history of each account
+    (nickname_history: {account id: [[nickname, first used ms]]}, from scan-fan-nicknames) pair
+    nicknames with account ids; a nickname seen with exactly one account is merged into it,
+    under the account's newest nickname. Returns (account id by nickname, newest nickname by account id)."""
     live_started = {live[0]: live[1] for live in lives}
     sightings: list[tuple[int, str, str]] = []
     for by_month in (room_fans_by_month, room_gifts_by_month):
@@ -236,6 +238,9 @@ def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, li
             sightings.extend((month_ms, uid, entry[0]) for uid, entry in fans.items() if entry[0])
     for live_id, rows in (live_ranks or {}).items():
         sightings.extend((live_started.get(live_id, 0), user_id, user_name) for user_id, user_name, _ in rows if user_name)
+    for account_id in {account_id for _, account_id, _ in sightings}:
+        sightings.extend((first_used_ms, account_id, nickname)
+                         for nickname, first_used_ms in (nickname_history or {}).get(account_id, []) if nickname)
     accounts_by_name: dict[str, set[str]] = defaultdict(set)
     newest_name: dict[str, tuple[int, str]] = {}
     for seen_ms, account_id, nickname in sightings:
@@ -283,6 +288,7 @@ def period_stats(
     live_ranks: dict[str, list[list]],
     gift_table: dict,
     live_topics: dict[str, list[str]] | None = None,
+    nickname_history: dict[str, list[list]] | None = None,
 ) -> dict:
     """Everything the poster shows, for one stretch of days (China time).
     Live 鸡腿 come from each live's contribution board (top 20 senders, by
@@ -292,7 +298,8 @@ def period_stats(
         return start <= china_time(timestamp_ms).date() <= end
 
     monthly = {month: {"month": month, "lives": 0, "live_minutes": 0, "room": 0} for month in _months(start, end)}
-    account_by_name, newest_name = fan_identities(lives, room_fans_by_month, room_gifts_by_month, live_ranks)
+    account_by_name, newest_name = fan_identities(lives, room_fans_by_month, room_gifts_by_month, live_ranks,
+                                                  nickname_history)
     active_days: set[str] = set()
     start_hours = [0] * 24
     start_minutes: list[int] = []
@@ -688,6 +695,7 @@ def build_member_report(
     emotion_summaries: dict[str, str] | None = None,
     monthly_events: dict[str, str] | None = None,
     catchphrase_candidates: list[str] | None = None,
+    fan_nickname_history: dict[str, list[list]] | None = None,
 ) -> dict:
     """REPORT_YEAR so far, compared with the same days of the year before.
     lives: [live_id, started_ms, title, duration_s, live_type] from the archive.
@@ -696,9 +704,11 @@ def build_member_report(
     current_start, current_end = date(REPORT_YEAR, 1, 1), min(date(REPORT_YEAR, 12, 31), data_end)
     previous_start, previous_end = date(REPORT_YEAR - 1, 1, 1), same_day_last_year(current_end)
     current = period_stats(member, current_start, current_end, lives, live_aggregates, messages,
-                           room_fans_by_month, room_gifts_by_month, live_ranks, gift_table, live_topics)
+                           room_fans_by_month, room_gifts_by_month, live_ranks, gift_table, live_topics,
+                           fan_nickname_history)
     previous = period_stats(member, previous_start, previous_end, lives, live_aggregates, messages,
-                            room_fans_by_month, room_gifts_by_month, live_ranks, gift_table)
+                            room_fans_by_month, room_gifts_by_month, live_ranks, gift_table,
+                            nickname_history=fan_nickname_history)
 
     texts = current.pop("texts")
     previous_texts = previous.pop("texts")
@@ -1123,6 +1133,68 @@ async def scan_rooms(settings: Settings, member_ids: list[str], refresh: bool, r
         await msg48.close()
 
 
+FAN_HISTORY_KEY = "fan:{}"
+
+
+def main_fan_accounts(archive: Database, member_id: str, top: int) -> set[str]:
+    """The accounts a member's fan rankings can come from: her top room posters, room gift
+    senders and contribution-board senders."""
+    room = load_archive(archive, member_id, "room_fans") or {}
+    messages, gifts, boards = Counter(), Counter(), Counter()
+    for fans in (room.get("fans_by_month") or {}).values():
+        for account_id, (_, count) in fans.items():
+            messages[account_id] += count
+    for fans in (room.get("gifts_by_month") or {}).values():
+        for account_id, (_, sent) in fans.items():
+            gifts[account_id] += sum(sent.values())
+    for rows in (load_archive(archive, member_id, "live_ranks") or {}).values():
+        for account_id, _, money in rows:
+            boards[account_id] += money
+    return {account_id for counter in (messages, gifts, boards) for account_id, _ in counter.most_common(top)}
+
+
+async def scan_fan_nicknames(settings: Settings, top: int) -> None:
+    """Every nickname each member's main fans have used, from the archive. A fan who renamed
+    to something entirely different and only ever showed that name in danmaku can then still
+    be merged into her account."""
+    database = archive_database(settings)
+    repository = AnnualReportRepository(database, settings)
+    msg48 = Msg48Client(settings)
+    semaphore = asyncio.Semaphore(3)
+    try:
+        accounts = set()
+        for member in repository.list_members():
+            if member.in_group and load_archive(database, member.pocket_id, "lives") is not None:
+                accounts |= main_fan_accounts(database, member.pocket_id, top)
+        pending = sorted(account_id for account_id in accounts
+                         if load_archive(database, FAN_HISTORY_KEY.format(account_id), "fan_nicknames") is None)
+        print(f"{len(accounts)} fan accounts, {len(pending)} still to look up", flush=True)
+        done = failed = 0
+
+        async def look_up(account_id: str) -> None:
+            nonlocal done, failed
+            async with semaphore:
+                for attempt in range(3):
+                    try:
+                        nicknames = await msg48.user_nicknames(account_id)
+                        store_archive(database, FAN_HISTORY_KEY.format(account_id), "fan_nicknames",
+                                      [[item.nickname, item.first_used_ms] for item in nicknames])
+                        done += 1
+                        break
+                    except AppError:
+                        await asyncio.sleep(10 * (attempt + 1))
+                else:
+                    failed += 1
+                await asyncio.sleep(0.3)
+                if (done + failed) % 500 == 0:
+                    print(f"  {done + failed}/{len(pending)} looked up, {failed} failed", flush=True)
+
+        await asyncio.gather(*(look_up(account_id) for account_id in pending))
+        print(f"done: {done} looked up, {failed} failed (rerun to retry)", flush=True)
+    finally:
+        await msg48.close()
+
+
 async def scan_ranks(settings: Settings, member_ids: list[str], reverse: bool) -> None:
     """Each live's contribution board, the only public record of 鸡腿 before
     the replay danmaku started listing gifts in May 2026."""
@@ -1418,6 +1490,12 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
     try:
         gift_table = await _gift_table(msg48)
         live_topics = summarized_live_topics(main_database)
+        with archive.connect() as connection:
+            fan_nickname_history = {
+                key.removeprefix(FAN_HISTORY_KEY.format("")): json.loads(zlib.decompress(blob))
+                for key, blob in connection.execute(
+                    "SELECT member_pocket_id, payload_blob FROM member_archive WHERE kind = 'fan_nicknames'")
+            }
         reports = []
         for member in scanned:
             archived = load_archive(archive, member.pocket_id, "messages") or {"rows": [], "truncated_months": []}
@@ -1438,6 +1516,7 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 emotion_summaries=load_archive(archive, member.pocket_id, "emotion_summaries"),
                 monthly_events=load_archive(archive, member.pocket_id, "monthly_events"),
                 catchphrase_candidates=load_archive(archive, member.pocket_id, "catchphrase_candidates"),
+                fan_nickname_history=fan_nickname_history,
             )
             result["member_pocket_id"] = member.pocket_id
             # One-sentence relationship stories with her partners, from scripts/member_pair_stories.py.
@@ -1515,6 +1594,10 @@ def main() -> None:
     ranks_parser = commands.add_parser("scan-ranks", help="download each live's contribution board")
     ranks_parser.add_argument("--member", action="append", default=[], help="pocket ID; repeatable")
     ranks_parser.add_argument("--reverse", action="store_true", help="start from the last member")
+    fan_nicknames_parser = commands.add_parser("scan-fan-nicknames",
+                                               help="download the nickname history of each member's main fans")
+    fan_nicknames_parser.add_argument("--top", type=int, default=30,
+                                      help="top room posters, room gift senders and board senders per member")
     generate_parser = commands.add_parser("generate", help="build every scanned member's report")
     generate_parser.add_argument("--member", action="append", default=[],
                                  help="only store these members' reports; all members are still read")
@@ -1524,6 +1607,8 @@ def main() -> None:
         asyncio.run(scan(settings, args.member, args.refresh, args.reverse, args.recent_months))
     elif args.command == "scan-ranks":
         asyncio.run(scan_ranks(settings, args.member, args.reverse))
+    elif args.command == "scan-fan-nicknames":
+        asyncio.run(scan_fan_nicknames(settings, args.top))
     elif args.command == "scan-rooms":
         asyncio.run(scan_rooms(settings, args.member, args.refresh, args.reverse, args.recent_months))
     else:
