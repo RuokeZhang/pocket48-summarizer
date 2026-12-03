@@ -550,7 +550,7 @@
       context.fillRect(SHARE_PAD, height - 130, textWidth, 2);
       write("来自口袋48公开房间留言、弹幕和互相提到的次数", SHARE_PAD, height - 76, 26, "#8a8fa0");
       write("p48.ruokezhang.com/report/circles", SHARE_PAD, height - 36, 26, "#ff8bad", 600);
-      return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      return canvas;
     };
     const openShareCard = async (memberId) => {
       const member = members.get(memberId);
@@ -561,11 +561,13 @@
       overlay.addEventListener("click", (event) => {
         if (event.target === overlay || event.target.closest("[data-share-close]")) overlay.remove();
       });
-      const blob = await drawShareCard(memberId);
+      const canvas = await drawShareCard(memberId);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
       const fileName = `${member.name}的好友圈.png`;
       const file = new File([blob], fileName, { type: "image/png" });
       const canShare = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
-      const url = URL.createObjectURL(blob);
+      // The site's content security policy allows data: images but not blob: ones.
+      const url = canvas.toDataURL("image/png");
       overlay.querySelector(".circle-share-sheet").innerHTML = `<img src="${url}" alt="${escapeHtml(fileName)}">`
         + `<p class="report-hint">手机上也可以长按图片保存。</p>`
         + `<div class="circle-share-actions"><a download="${escapeHtml(fileName)}" href="${url}">保存图片</a>`
