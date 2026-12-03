@@ -229,6 +229,20 @@ def reports(settings, repository):
     return store
 
 
+def test_buddies_who_share_the_report_member_come_first(reports):
+    buddy = {"a": {"name": "a", "shared": ["王睿琦", "杨冰怡", "林佳怡"]}, "b": {"name": "b", "shared": ["杨晔", "林佳怡"]},
+             "c": {"name": "c", "shared": ["王睿琦", "杨冰怡"]}}
+    stored = {"oshi": ["杨晔", "王睿琦", "杨冰怡", "林佳怡"], "share": 40.0, "buddies": [buddy["a"], buddy["c"]],
+              "buddies_by_oshi": {"杨晔": [buddy["b"]], "王睿琦": [buddy["a"], buddy["c"]]}}
+    with reports.database.connect() as connection:
+        connection.execute("INSERT INTO fan_super_buddies (account_id, scope, result_json) VALUES ('1', '2026', ?)",
+                           (json.dumps(stored, ensure_ascii=False),))
+    assert reports.fan_super_buddies("1", "2026", "杨晔")["buddies"] == [buddy["b"], buddy["a"], buddy["c"]]
+    assert reports.fan_super_buddies("1", "2026", "王睿琦")["buddies"] == [buddy["a"], buddy["c"]]
+    assert "buddies_by_oshi" not in reports.fan_super_buddies("1", "2026", "杨晔")
+    assert reports.fan_super_buddies("2", "2026", "杨晔") is None
+
+
 def test_repository_reuses_jobs_and_limits_requests(settings, reports):
     first = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="1.1.1.1")
     again = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="2.2.2.2")

@@ -27,6 +27,7 @@ from pocket48_summarizer.member_report import (
     friend_circles,
     interaction_rankings,
     live_aggregate,
+    same_owner_accounts,
     member_danmaku_visits,
     month_windows,
     recent_months_start,
@@ -591,6 +592,10 @@ def test_super_buddies_share_two_or_more_oshi_by_account():
         {"name": "金闪闪", "shared": ["杨晔", "杨冰怡"]},
         {"name": "蓝风LF", "shared": ["杨晔", "王睿琦"]},
     ]
+    assert results["me"]["buddies_by_oshi"]["王睿琦"] == [
+        {"name": "RRran", "shared": ["杨晔", "杨冰怡", "王睿琦"]},
+        {"name": "蓝风LF", "shared": ["杨晔", "王睿琦"]},
+    ]
     assert "gone" not in results
     assert results["me"]["share"] == 36.3
     assert super_buddies(activity_by_member, names, account_names, (2025,)) == {}
@@ -612,3 +617,30 @@ def test_a_fan_with_one_oshi_gets_her_share_and_no_buddies():
     activity_by_member = {"m1": {"me": {2026: [980, 40, 0]}}, "m2": {"me": {2026: [20, 2, 0]}}}
     results = super_buddies(activity_by_member, {"m1": "杨晔", "m2": "禹佳蔚"}, {"me": "我"}, (2026,))
     assert results == {"me": {"oshi": ["杨晔"], "share": 98.0, "buddies": []}}
+
+
+def test_accounts_that_rename_on_the_same_days_are_not_each_others_buddies():
+    day = 86_400_000
+    history = {
+        "471058": [["固执一生", 0], ["Z晴❣️雨Q", 300 * day], ["Eva【曉💙雨】", 1000 * day]],
+        "135485": [["不忘天真", 0], ["Z晴💞雨Q", 300 * day], ["Eva【晴💙雨】", 1000 * day]],
+        "often": [["名字0", 0], *[[f"名字{index}", index * day] for index in range(1, 11)], ["名字300", 300 * day]],
+        "once": [["旧名", 0], ["新名", 1000 * day]],
+        "cat": [["猫", 0], ["流浪的猫🐱（两周年快乐💜）", 500 * day], ["流浪的猫（三周年快乐💜）", 865 * day]],
+        "cadre": [["干部", 0], ["老干部本部（两周年快乐💜）", 500 * day], ["老干部本部（三周年快乐💜）", 865 * day]],
+        "snow": [["雪", 0], *[[f"晶莹剔透{index}", (2000 + index) * day] for index in range(10)]],
+        "flower": [["花", 0], *[[f"崇山峻岭{index}", (2000 + index) * day] for index in range(10)]],
+    }
+    history["often"].append(["名字1000", 1000 * day])
+    assert same_owner_accounts(history) == {"471058": {"135485"}, "135485": {"471058"},
+                                            "snow": {"flower"}, "flower": {"snow"}}
+
+    oshi = {2026: [40, 6, 0]}
+    activity_by_member = {"m1": {"471058": oshi, "135485": oshi, "fan": oshi},
+                          "m2": {"471058": oshi, "135485": oshi, "fan": oshi}}
+    account_names = {"471058": "Eva【曉💙雨】", "135485": "Eva【晴💙雨】", "fan": "RRran"}
+    results = super_buddies(activity_by_member, {"m1": "杨晔", "m2": "王睿琦"}, account_names, (2026,),
+                            same_owner_accounts(history))
+    assert results["471058"]["buddies"] == [{"name": "RRran", "shared": ["杨晔", "王睿琦"]}]
+    assert results["fan"]["buddies"] == [{"name": "Eva【晴💙雨】", "shared": ["杨晔", "王睿琦"]},
+                                         {"name": "Eva【曉💙雨】", "shared": ["杨晔", "王睿琦"]}]

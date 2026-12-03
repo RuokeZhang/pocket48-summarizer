@@ -15,12 +15,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import gzip
+import itertools
 import json
 import math
 import re
 import zlib
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
+from difflib import SequenceMatcher
 
 import httpx
 
@@ -316,6 +318,43 @@ OSHI_MIN_LINES = 30
 OSHI_MIN_ROOM = 30
 OSHI_MIN_SHARE = 0.05
 SUPER_BUDDY_COUNT = 5
+SAME_OWNER_ALIKE_RENAMES = 2
+SAME_OWNER_MANY_RENAMES = 10
+ALIKE_NAME_RATIO = 0.8
+
+
+def same_owner_accounts(nickname_history: dict[str, list[list]]) -> dict[str, set[str]]:
+    """Accounts that look like one owner's: on at least two of the same days they renamed to
+    nearly the same name (Eva【晴💙雨】 and Eva【曉💙雨】), or they renamed on ten or more of the
+    same days. Either way the shared days must be at least half of each account's renames, so
+    fans who rename all the time don't match by chance. Fan groups that rename together for an
+    event (两周年快乐💜) pick different names and stay apart. Returns {account id: {look-alikes}}."""
+    names_by_day: dict[str, dict[date, list[str]]] = {}
+    for account_id, history in nickname_history.items():
+        names_by_day[account_id] = defaultdict(list)
+        for nickname, first_used_ms in history[1:]:
+            names_by_day[account_id][china_time(first_used_ms).date()].append(nickname_core(nickname) or nickname)
+    accounts_by_day: dict[date, list[str]] = defaultdict(list)
+    for account_id, days in names_by_day.items():
+        for day in days:
+            accounts_by_day[day].append(account_id)
+    shared_days: Counter = Counter()
+    for accounts in accounts_by_day.values():
+        shared_days.update(itertools.combinations(sorted(accounts), 2))
+    look_alikes: dict[str, set[str]] = defaultdict(set)
+    for (first_id, second_id), count in shared_days.items():
+        first_days, second_days = names_by_day[first_id], names_by_day[second_id]
+        if count < SAME_OWNER_ALIKE_RENAMES or 2 * count < max(len(first_days), len(second_days)):
+            continue
+        alike_days = sum(
+            any(SequenceMatcher(None, first_name, second_name).ratio() >= ALIKE_NAME_RATIO
+                for first_name in first_days[day] for second_name in second_days[day])
+            for day in first_days.keys() & second_days.keys()
+        )
+        if count >= SAME_OWNER_MANY_RENAMES or alike_days >= SAME_OWNER_ALIKE_RENAMES:
+            look_alikes[first_id].add(second_id)
+            look_alikes[second_id].add(first_id)
+    return look_alikes
 
 
 def fan_activity(lives: list[list], live_aggregates: dict[str, dict], danmaku_account: dict[str, str],
@@ -346,9 +385,12 @@ def fan_activity(lives: list[list], live_aggregates: dict[str, dict], danmaku_ac
 
 
 def super_buddies(activity_by_member: dict[str, dict[str, dict[int, list[int]]]], member_names: dict[str, str],
-                  account_names: dict[str, str], years: tuple[int, ...]) -> dict[str, dict]:
+                  account_names: dict[str, str], years: tuple[int, ...],
+                  same_owner: dict[str, set[str]] | None = None) -> dict[str, dict]:
     """Each fan's 推 in these years and her 超级搭子: the fans who share the most 推 with her
     (at least two), closest first; ties go to those more active with the shared members.
+    Accounts that look like her own (same_owner) are not her 搭子. A fan with two or more 推 also
+    gets "buddies_by_oshi": {member name: her closest 搭子 who share that member}.
     Returns {account id: {"oshi": [member names], "share": percent of her words that went to her
     first 推, "buddies": [{"name", "shared": [member names]}]}} for every fan with a 推."""
     totals: Counter = Counter()
@@ -384,13 +426,19 @@ def super_buddies(activity_by_member: dict[str, dict[str, dict[int, list[int]]]]
             shared_count.update(supporters[member_id])
         candidates = []
         for other_id, count in shared_count.items():
-            if count < 2 or other_id == account_id or account_names.get(other_id, DELETED_ACCOUNT_NAME) == DELETED_ACCOUNT_NAME:
+            if (count < 2 or other_id == account_id or other_id in (same_owner or {}).get(account_id, ())
+                    or account_names.get(other_id, DELETED_ACCOUNT_NAME) == DELETED_ACCOUNT_NAME):
                 continue
             shared = [member_id for member_id in ranked_oshi if member_id in score[other_id]]
             closeness = sum(min(oshi[member_id], score[other_id][member_id]) for member_id in shared)
             candidates.append((-count, -closeness, account_names[other_id], shared))
-        result["buddies"] = [{"name": name, "shared": [member_names[member_id] for member_id in shared]}
-                             for _, _, name, shared in sorted(candidates)[:SUPER_BUDDY_COUNT]]
+        ranked = [{"name": name, "shared": [member_names[member_id] for member_id in shared]}
+                  for _, _, name, shared in sorted(candidates)]
+        result["buddies"] = ranked[:SUPER_BUDDY_COUNT]
+        result["buddies_by_oshi"] = {
+            member_names[member_id]: [buddy for buddy in ranked if member_names[member_id] in buddy["shared"]][:SUPER_BUDDY_COUNT]
+            for member_id in ranked_oshi
+        }
     return results
 
 
@@ -1284,6 +1332,11 @@ async def scan_fan_nicknames(settings: Settings, top: int) -> None:
         for member in repository.list_members():
             if member.in_group and load_archive(database, member.pocket_id, "lives") is not None:
                 accounts |= main_fan_accounts(database, member.pocket_id, top)
+        # Fans with two or more 推 can have 搭子, and their histories tell apart one owner's accounts.
+        with Database(settings.database_path).connect() as connection:
+            accounts |= {account_id for (account_id,) in connection.execute(
+                "SELECT DISTINCT account_id FROM fan_super_buddies "
+                "WHERE json_array_length(json_extract(result_json, '$.oshi')) >= 2")}
         pending = sorted(account_id for account_id in accounts
                          if load_archive(database, FAN_HISTORY_KEY.format(account_id), "fan_nicknames") is None)
         print(f"{len(accounts)} fan accounts, {len(pending)} still to look up", flush=True)
@@ -1668,13 +1721,14 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             }
             reports.append(result)
         member_names = {member.pocket_id: member.name for member in scanned}
+        same_owner = same_owner_accounts(fan_nickname_history)
         with main_database.connect() as connection:
             connection.execute("DELETE FROM fan_super_buddies")
             for scope, years in SCOPES.items():
                 connection.executemany(
                     "INSERT INTO fan_super_buddies (account_id, scope, result_json) VALUES (?, ?, ?)",
                     [(account_id, scope, json.dumps(result, ensure_ascii=False)) for account_id, result
-                     in super_buddies(activity_by_member, member_names, account_names, years).items()],
+                     in super_buddies(activity_by_member, member_names, account_names, years, same_owner).items()],
                 )
         add_percentiles(reports)
         add_mood_percentiles(reports)

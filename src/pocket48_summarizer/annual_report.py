@@ -26,6 +26,7 @@ from pathlib import Path
 from PIL import Image
 
 from .annual_report_stats import (
+    BUDDY_COUNT,
     REPORT_VERSION,
     SCOPES,
     Replay,
@@ -459,12 +460,19 @@ class AnnualReportRepository:
             ).fetchone()
         return json.loads(zlib.decompress(row["accounts_blob"])) if row else {}
 
-    def fan_super_buddies(self, account_id: str, scope: str) -> dict | None:
+    def fan_super_buddies(self, account_id: str, scope: str, member_name: str) -> dict | None:
+        """The fan's 推 and 搭子, those who share the report's member first."""
         with self.database.connect() as connection:
             row = connection.execute(
                 "SELECT result_json FROM fan_super_buddies WHERE account_id = ? AND scope = ?", (account_id, scope)
             ).fetchone()
-        return json.loads(row["result_json"]) if row else None
+        if row is None:
+            return None
+        result = json.loads(row["result_json"])
+        member_first = result.pop("buddies_by_oshi", {}).get(member_name, [])
+        result["buddies"] = (member_first + [buddy for buddy in result["buddies"]
+                                             if buddy not in member_first])[:BUDDY_COUNT]
+        return result
 
     def member_partner_lists(self) -> list[dict]:
         with self.database.connect() as connection:
@@ -694,7 +702,8 @@ class AnnualReportWorker:
             fan_uid=job.uid,
         )
         result["notes"] = {"archive_truncated": truncated, "unreadable_lives": failed}
-        result["super_buddies"] = await asyncio.to_thread(self.repository.fan_super_buddies, job.uid, job.scope)
+        result["super_buddies"] = await asyncio.to_thread(self.repository.fan_super_buddies, job.uid, job.scope,
+                                                     job.member_name)
         latest_avatar = next((message.avatar for message in reversed(messages) if message.avatar), "")
         member = await asyncio.to_thread(self.repository.get_member, job.member_pocket_id)
         result["fan_avatar"] = await self._avatar(latest_avatar)

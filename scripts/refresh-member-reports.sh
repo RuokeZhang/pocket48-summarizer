@@ -2,7 +2,8 @@
 #
 # Refresh the member annual reports and put them on the site:
 #   1. re-download the last two months of every member's room messages,
-#      room fan messages, new lives and their contribution boards;
+#      room fan messages, new lives and their contribution boards, and the
+#      nickname history of fans not looked up yet;
 #   2. label the new room-message sessions (moods, topics, monthly
 #      highlights) with the OpenAI API;
 #   3. rebuild every member report, the interaction rankings and the
@@ -73,6 +74,7 @@ scan_pid=$!
 "$PYTHON" -m pocket48_summarizer.member_report scan-rooms --refresh --recent-months 2
 wait "$scan_pid"
 "$PYTHON" -m pocket48_summarizer.member_report scan-ranks
+"$PYTHON" -m pocket48_summarizer.member_report scan-fan-nicknames
 
 echo "== $(date '+%F %T')  2/4  Label new room messages =="
 # Only sessions not labeled yet are sent, so a run costs little. A member

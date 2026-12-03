@@ -627,7 +627,7 @@
     if (fanRank) {
       section(true, (q, sy) => {
         let yy = chapter(q, sy, true, "CH.9", "FAN RANK", `你是${report.member_name}的第几号粉丝？`, `第${fmt(fanRank.rank)}号`,
-          `按她直播里的弹幕句数排：${fmt(fanRank.fans)}位发过弹幕的人里你排第${fmt(fanRank.rank)}，超过了${fanRank.beats_percent}%的人。改过名的人按账号合并。`);
+          `按她直播里的弹幕句数排：${fmt(fanRank.fans)}位发过弹幕的人里${fanRank.rank === 1 ? "你是全场第一" : `你排第${fmt(fanRank.rank)}，超过了${fanRank.beats_percent}%的人`}。改过名的人按账号合并。`);
         frame(q, PAD + 4, yy + 24, CW - 8, 200, C.navyPanel, C.pink);
         text(q, `No.${fmt(fanRank.rank)}`, W / 2, yy + 56, 96, C.pink, "center");
         text(q, `共${fmt(fanRank.fans)}人`, W / 2, yy + 172, 24, C.lightMuted, "center");
