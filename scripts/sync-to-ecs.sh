@@ -34,6 +34,7 @@ PUSH_TABLES=(
   video_clip_exports
   member_reports
   member_fan_accounts
+  fan_super_buddies
   election_analysis
   interaction_rankings
 )
@@ -42,7 +43,7 @@ DRY_RUN=false
 for argument in "$@"; do
   case "$argument" in
     --dry-run) DRY_RUN=true ;;
-    --reports-only) PUSH_TABLES=(member_reports member_fan_accounts election_analysis interaction_rankings) ;;
+    --reports-only) PUSH_TABLES=(member_reports member_fan_accounts fan_super_buddies election_analysis interaction_rankings) ;;
     *) echo "Unknown option: $argument" >&2; exit 1 ;;
   esac
 done
@@ -64,6 +65,10 @@ for t in "${PUSH_TABLES[@]}"; do
   echo "  $t: $count rows"
   if $DRY_RUN; then
     continue
+  fi
+  # 超级搭子 are rebuilt whole each run, so fans who no longer qualify must not keep old rows.
+  if [[ "$t" == fan_super_buddies ]]; then
+    echo "DELETE FROM $t;" >> "$push_sql_local"
   fi
   sqlite3 "$LOCAL_DB" ".dump $t" \
     | grep -E '^INSERT INTO' \

@@ -22,6 +22,7 @@ from pocket48_summarizer.member_report import (
     average_time_of_day,
     build_member_report,
     duration_seconds,
+    fan_activity,
     fan_identities,
     friend_circles,
     interaction_rankings,
@@ -33,6 +34,7 @@ from pocket48_summarizer.member_report import (
     own_room_messages,
     same_day_last_year,
     score_catchphrases,
+    super_buddies,
 )
 from pocket48_summarizer.services import ApplicationServices
 
@@ -555,3 +557,58 @@ def test_friend_circles_page_and_api(settings, repository):
         assert client.get("/api/friend-circles/stories/1").json() == {"2": "常一起练舞"}
         assert client.get("/api/friend-circles/stories/999").json() == {}
     assert [circle["members"] for circle in data["circles"]] in ([["1", "2"]], [["2", "1"]])
+
+
+def test_fan_activity_counts_danmaku_by_account_and_room_by_uid():
+    lives = [["a", ms(2025, 12, 31), "", 0, 0], ["b", ms(2026, 1, 2), "", 0, 0]]
+    aggregates = {
+        "a": live_aggregate([(1, "小红", "晚上好"), (2, "路人", "你好")]),
+        "b": live_aggregate([(1, "小红💚", "来了"), (2, "小红", "好看"), (3, "SNH48-杨晔", "谢谢")]),
+    }
+    danmaku_account = {"小红": "11", "小红💚": "11", "SNH48-杨晔": "407126"}
+    room = {"2026-01": {"11": ["小红", 4], "22": ["小蓝", 9], "407126": ["SNH48-杨晔", 3]}}
+    activity = fan_activity(lives, aggregates, danmaku_account, room)
+    assert activity["11"] == {2025: [1, 1, 0], 2026: [2, 1, 4]}
+    assert activity["22"] == {2026: [0, 0, 9]}
+    assert "407126" not in activity
+
+
+def test_super_buddies_share_two_or_more_oshi_by_account():
+    oshi = {2026: [40, 6, 0]}
+    room_only = {2026: [0, 0, 30]}
+    drive_by = {2026: [29, 6, 0]}
+    activity_by_member = {
+        "m1": {"me": oshi, "a": oshi, "b": oshi, "c": oshi, "gone": oshi},
+        "m2": {"me": room_only, "a": oshi, "b": oshi, "c": drive_by, "gone": oshi},
+        "m3": {"me": oshi, "a": oshi, "c": oshi},
+    }
+    names = {"m1": "杨晔", "m2": "王睿琦", "m3": "杨冰怡"}
+    account_names = {"me": "花果山大当家RUOKE", "a": "RRran", "b": "蓝风LF", "c": "金闪闪", "gone": "找不到用户"}
+    results = super_buddies(activity_by_member, names, account_names, (2026,))
+    assert results["me"]["oshi"] == ["杨晔", "杨冰怡", "王睿琦"]
+    assert results["me"]["buddies"] == [
+        {"name": "RRran", "shared": ["杨晔", "杨冰怡", "王睿琦"]},
+        {"name": "金闪闪", "shared": ["杨晔", "杨冰怡"]},
+        {"name": "蓝风LF", "shared": ["杨晔", "王睿琦"]},
+    ]
+    assert "gone" not in results
+    assert results["me"]["share"] == 36.3
+    assert super_buddies(activity_by_member, names, account_names, (2025,)) == {}
+
+
+def test_accounts_spread_over_every_room_have_no_oshi():
+    oshi = {2026: [40, 6, 0]}
+    activity_by_member = {f"m{index}": {"box": {2026: [0, 0, 30]}} for index in range(25)}
+    activity_by_member["m0"].update({"me": oshi, "fan": oshi})
+    activity_by_member["m1"].update({"me": oshi, "fan": oshi})
+    names = {f"m{index}": f"成员{index}" for index in range(25)}
+    account_names = {"me": "我", "fan": "她", "box": "箱推"}
+    results = super_buddies(activity_by_member, names, account_names, (2026,))
+    assert "box" not in results
+    assert results["me"]["buddies"] == [{"name": "她", "shared": ["成员0", "成员1"]}]
+
+
+def test_a_fan_with_one_oshi_gets_her_share_and_no_buddies():
+    activity_by_member = {"m1": {"me": {2026: [980, 40, 0]}}, "m2": {"me": {2026: [20, 2, 0]}}}
+    results = super_buddies(activity_by_member, {"m1": "杨晔", "m2": "禹佳蔚"}, {"me": "我"}, (2026,))
+    assert results == {"me": {"oshi": ["杨晔"], "share": 98.0, "buddies": []}}

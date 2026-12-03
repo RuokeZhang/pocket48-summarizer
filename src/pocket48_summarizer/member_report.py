@@ -32,6 +32,8 @@ from .annual_report import (
     shrink_avatar,
 )
 from .annual_report_stats import (
+    MEMBER_ACCOUNT_RE,
+    SCOPES,
     nickname_core,
     CHINA,
     DANMAKU_EVENT_RE,
@@ -293,13 +295,103 @@ def _top_by_account(counts: Counter, account_by_name: dict[str, str], newest_nam
 def danmaku_accounts(lives: list[list], live_aggregates: dict[str, dict],
                      room_fans_by_month: dict[str, dict[str, list]],
                      room_gifts_by_month: dict[str, dict[str, list]], live_ranks: dict[str, list[list]],
-                     nickname_history: dict[str, list[list]] | None) -> dict[str, str]:
+                     nickname_history: dict[str, list[list]] | None) -> tuple[dict[str, str], dict[str, str]]:
     """Account id of every danmaku nickname in her lives that belongs to exactly one account,
-    so the fan report can rank fans and find 同担搭子 by account instead of by nickname."""
-    account_by_name, _ = fan_identities(lives, room_fans_by_month, room_gifts_by_month, live_ranks, nickname_history)
+    so the fan report can rank fans and find 同担搭子 by account instead of by nickname; and
+    each account's newest nickname."""
+    account_by_name, newest_name = fan_identities(lives, room_fans_by_month, room_gifts_by_month, live_ranks,
+                                                  nickname_history)
     account_of = account_lookup(account_by_name)
     names = {name for aggregate in live_aggregates.values() for name in aggregate["authors"]}
-    return {name: account_id for name in names if (account_id := account_of(name))}
+    return {name: account_id for name in names if (account_id := account_of(name))}, newest_name
+
+
+# A member is a fan's 推 when, in the report's years, the fan sent danmaku in at least
+# OSHI_MIN_LIVES of her lives and OSHI_MIN_LINES lines in all, or OSHI_MIN_ROOM messages in her
+# room, and she takes at least OSHI_MIN_SHARE of everything the fan said to members. Dropping
+# by now and then doesn't count, and neither do accounts that post a little in every room
+# (one posted in 139 members' rooms and would have been everyone's 搭子).
+OSHI_MIN_LIVES = 5
+OSHI_MIN_LINES = 30
+OSHI_MIN_ROOM = 30
+OSHI_MIN_SHARE = 0.05
+SUPER_BUDDY_COUNT = 5
+
+
+def fan_activity(lives: list[list], live_aggregates: dict[str, dict], danmaku_account: dict[str, str],
+                 room_fans_by_month: dict[str, dict[str, list]]) -> dict[str, dict[int, list[int]]]:
+    """{account id: {year: [danmaku lines, lives with danmaku, room messages]}} for one member.
+    Danmaku count only under nicknames tied to exactly one account; room messages are archived
+    by account id. Member accounts are left out."""
+    activity: dict[str, dict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
+    started = {live[0]: live[1] for live in lives}
+    for live_id, aggregate in live_aggregates.items():
+        if live_id not in started:
+            continue
+        year = china_time(started[live_id]).year
+        lines_by_account: Counter = Counter()
+        for name, count in aggregate["authors"].items():
+            account_id = danmaku_account.get(name)
+            if account_id and not MEMBER_ACCOUNT_RE.match(name):
+                lines_by_account[account_id] += count
+        for account_id, count in lines_by_account.items():
+            activity[account_id][year][0] += count
+            activity[account_id][year][1] += 1
+    for month, fans in room_fans_by_month.items():
+        year = int(month[:4])
+        for account_id, (name, count) in fans.items():
+            if not MEMBER_ACCOUNT_RE.match(name or ""):
+                activity[account_id][year][2] += count
+    return activity
+
+
+def super_buddies(activity_by_member: dict[str, dict[str, dict[int, list[int]]]], member_names: dict[str, str],
+                  account_names: dict[str, str], years: tuple[int, ...]) -> dict[str, dict]:
+    """Each fan's 推 in these years and her 超级搭子: the fans who share the most 推 with her
+    (at least two), closest first; ties go to those more active with the shared members.
+    Returns {account id: {"oshi": [member names], "share": percent of her words that went to her
+    first 推, "buddies": [{"name", "shared": [member names]}]}} for every fan with a 推."""
+    totals: Counter = Counter()
+    active: dict[str, dict[str, int]] = defaultdict(dict)
+    for member_id, accounts in activity_by_member.items():
+        for account_id, by_year in accounts.items():
+            lines, lives, room = (sum(by_year.get(year, [0, 0, 0])[index] for year in years) for index in range(3))
+            totals[account_id] += lines + room
+            if (lives >= OSHI_MIN_LIVES and lines >= OSHI_MIN_LINES) or room >= OSHI_MIN_ROOM:
+                active[account_id][member_id] = lines + room
+    score: dict[str, dict[str, int]] = defaultdict(dict)
+    supporters: dict[str, set[str]] = defaultdict(set)
+    for account_id, by_member in active.items():
+        for member_id, amount in by_member.items():
+            if amount >= OSHI_MIN_SHARE * totals[account_id]:
+                score[account_id][member_id] = amount
+                supporters[member_id].add(account_id)
+    results = {}
+    for account_id, oshi in score.items():
+        if account_names.get(account_id, DELETED_ACCOUNT_NAME) == DELETED_ACCOUNT_NAME:
+            continue
+        ranked_oshi = sorted(oshi, key=lambda member_id: -oshi[member_id])
+        result = {
+            "oshi": [member_names[member_id] for member_id in ranked_oshi],
+            "share": math.floor(1000 * oshi[ranked_oshi[0]] / totals[account_id]) / 10,
+            "buddies": [],
+        }
+        results[account_id] = result
+        if len(oshi) < 2:
+            continue
+        shared_count: Counter = Counter()
+        for member_id in oshi:
+            shared_count.update(supporters[member_id])
+        candidates = []
+        for other_id, count in shared_count.items():
+            if count < 2 or other_id == account_id or account_names.get(other_id, DELETED_ACCOUNT_NAME) == DELETED_ACCOUNT_NAME:
+                continue
+            shared = [member_id for member_id in ranked_oshi if member_id in score[other_id]]
+            closeness = sum(min(oshi[member_id], score[other_id][member_id]) for member_id in shared)
+            candidates.append((-count, -closeness, account_names[other_id], shared))
+        result["buddies"] = [{"name": name, "shared": [member_names[member_id] for member_id in shared]}
+                             for _, _, name, shared in sorted(candidates)[:SUPER_BUDDY_COUNT]]
+    return results
 
 
 def period_stats(
@@ -1524,14 +1616,26 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             }
         reports = []
         fan_accounts: dict[str, dict[str, str]] = {}
+        activity_by_member: dict[str, dict[str, dict[int, list[int]]]] = {}
+        account_names: dict[str, str] = {}
+        account_name_activity: dict[str, int] = {}
         for member in scanned:
             archived = load_archive(archive, member.pocket_id, "messages") or {"rows": [], "truncated_months": []}
             room_fans = load_archive(archive, member.pocket_id, "room_fans")
             lives = load_archive(archive, member.pocket_id, "lives") or []
             live_ranks = load_archive(archive, member.pocket_id, "live_ranks") or {}
-            fan_accounts[member.pocket_id] = danmaku_accounts(
+            fan_accounts[member.pocket_id], newest_name = danmaku_accounts(
                 lives, aggregates[member.pocket_id], (room_fans or {}).get("fans_by_month") or {},
                 (room_fans or {}).get("gifts_by_month") or {}, live_ranks, fan_nickname_history)
+            activity = fan_activity(lives, aggregates[member.pocket_id], fan_accounts[member.pocket_id],
+                                    (room_fans or {}).get("fans_by_month") or {})
+            activity_by_member[member.pocket_id] = activity
+            # A fan is named by her newest nickname as seen by the member she is most active with.
+            for account_id, by_year in activity.items():
+                total = sum(sum(counts) for counts in by_year.values())
+                if account_id in newest_name and total > account_name_activity.get(account_id, -1):
+                    account_names[account_id] = newest_name[account_id]
+                    account_name_activity[account_id] = total
             result = build_member_report(
                 member=member, data_end=china_today(),
                 lives=lives,
@@ -1563,6 +1667,15 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 "members_total": len(members),
             }
             reports.append(result)
+        member_names = {member.pocket_id: member.name for member in scanned}
+        with main_database.connect() as connection:
+            connection.execute("DELETE FROM fan_super_buddies")
+            for scope, years in SCOPES.items():
+                connection.executemany(
+                    "INSERT INTO fan_super_buddies (account_id, scope, result_json) VALUES (?, ?, ?)",
+                    [(account_id, scope, json.dumps(result, ensure_ascii=False)) for account_id, result
+                     in super_buddies(activity_by_member, member_names, account_names, years).items()],
+                )
         add_percentiles(reports)
         add_mood_percentiles(reports)
         add_mood_scores(reports)

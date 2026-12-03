@@ -650,6 +650,39 @@
         return yy + 8;
       });
     }
+    const superBuddies = report.super_buddies;
+    const oshiRule = "在一位成员的5场以上直播里发了30句以上弹幕，或在她房间留言30条以上，并且占你在所有成员那里发言的5%以上，算推她。按账号认人。";
+    if (superBuddies && superBuddies.buddies.length) {
+      section(true, (q, sy) => {
+        const best = superBuddies.buddies[0];
+        let yy = chapter(q, sy, true, "CH.11", "SUPER BUDDIES", "你的超级搭子",
+          `你和${best.name}同推${best.shared.length}位成员`,
+          `你推的成员：${superBuddies.oshi.join("、")}。${oshiRule}同推2位是搭子，3位以上是超级搭子。`);
+        yy += 16;
+        superBuddies.buddies.forEach((buddy) => {
+          const badge = buddy.shared.length >= 3 ? "超级搭子" : "搭子";
+          const badgeWidth = measure(q, badge, 24) + 20;
+          rect(q, PAD, yy + 6, badgeWidth, 36, buddy.shared.length >= 3 ? C.pink : C.navyPanel);
+          text(q, badge, PAD + 10, yy + 12, 24, buddy.shared.length >= 3 ? C.navy : C.light);
+          text(q, wrap(q, buddy.name, CW - badgeWidth - 16, 36)[0], PAD + badgeWidth + 16, yy, 36, C.light);
+          yy += 52;
+          wrap(q, `同推 ${buddy.shared.join("、")}`, CW, 24).forEach((line) => {
+            text(q, line, PAD, yy, 24, C.lightMuted);
+            yy += 36;
+          });
+          yy += 20;
+        });
+        return yy;
+      });
+    } else if (superBuddies && superBuddies.oshi.length === 1 && superBuddies.oshi[0] === report.member_name) {
+      section(true, (q, sy) => {
+        let yy = chapter(q, sy, true, "CH.11", "ONLY YOU", `你是${report.member_name}的唯推`,
+          `你在成员那里说的话，${superBuddies.share}%都给了她`, `${oshiRule}你只推她一个，所以没有同推的搭子。`);
+        frame(q, PAD + 4, yy + 24, CW - 8, 168, C.navyPanel, C.pink);
+        text(q, `${superBuddies.share}%`, W / 2, yy + 56, 96, C.pink, "center");
+        return yy + 216;
+      });
+    }
     if (dark === false) { y = divider(p, y, C.cream, C.navy); }
     y = footer(p, y, report);
     return y;

@@ -60,6 +60,7 @@ def test_concurrent_database_initialization_is_serialized(tmp_path):
         "033_election_analysis.sql",
         "034_interaction_rankings.sql",
         "035_member_fan_accounts.sql",
+        "036_fan_super_buddies.sql",
     ]
 
 

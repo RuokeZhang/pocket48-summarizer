@@ -459,6 +459,13 @@ class AnnualReportRepository:
             ).fetchone()
         return json.loads(zlib.decompress(row["accounts_blob"])) if row else {}
 
+    def fan_super_buddies(self, account_id: str, scope: str) -> dict | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT result_json FROM fan_super_buddies WHERE account_id = ? AND scope = ?", (account_id, scope)
+            ).fetchone()
+        return json.loads(row["result_json"]) if row else None
+
     def member_partner_lists(self) -> list[dict]:
         with self.database.connect() as connection:
             rows = connection.execute(
@@ -687,6 +694,7 @@ class AnnualReportWorker:
             fan_uid=job.uid,
         )
         result["notes"] = {"archive_truncated": truncated, "unreadable_lives": failed}
+        result["super_buddies"] = await asyncio.to_thread(self.repository.fan_super_buddies, job.uid, job.scope)
         latest_avatar = next((message.avatar for message in reversed(messages) if message.avatar), "")
         member = await asyncio.to_thread(self.repository.get_member, job.member_pocket_id)
         result["fan_avatar"] = await self._avatar(latest_avatar)
