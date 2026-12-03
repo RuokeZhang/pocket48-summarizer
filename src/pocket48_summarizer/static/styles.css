@@ -3398,7 +3398,8 @@ code { color: #d4c8ff; }
   .circle-toolbar #circle-search { flex: 1 0 100%; }
   .circle-toolbar button { flex: 1; }
   .circle-panel li span { white-space: normal; }
-  .circle-panel { position: fixed; top: auto; right: 0; bottom: 0; left: 0; z-index: 30; width: auto; max-height: 46vh; background: #151821; padding-bottom: calc(14px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45); }
+  .circle-panel { position: fixed; inset: 0; z-index: 900; width: auto; max-height: none; background: #151821; padding: calc(16px + env(safe-area-inset-top)) 18px calc(18px + env(safe-area-inset-bottom)); border: 0; border-radius: 0; overscroll-behavior: contain; }
+  .circle-panel-close { top: calc(10px + env(safe-area-inset-top)); right: 14px; font-size: 28px; }
   .circle-picker button { width: 54px; }
 }
 .circle-seal rect { fill: #b03a2e; }

@@ -44,6 +44,18 @@
   };
 
   // Members sit on a sunflower spiral inside their circle, the most connected one in the middle.
+  // A first visit asks for every avatar at once, more requests than the server takes at a time
+  // (the rest get 503), so an avatar that fails is asked for again a little later.
+  const retryAvatar = (image, attribute) => {
+    let attempts = 0;
+    const url = image.getAttribute(attribute);
+    image.addEventListener("error", () => {
+      if (attempts >= 3) return;
+      attempts += 1;
+      setTimeout(() => image.setAttribute(attribute, `${url}?retry=${attempts}`), 1000 * attempts + Math.random() * 1500);
+    });
+  };
+
   const layoutCircle = (memberIds, radiusOf) => {
     // Each member's slot leaves room for her name under the avatar; slots pack tightly, biggest first.
     const offsets = memberIds.map((memberId) => ({ memberId, radius: radiusOf(memberId) + NAME_ROOM }));
@@ -214,11 +226,11 @@
       element("circle", { cx: member.x, cy: member.y, r: member.r, fill: inkOf.get(`${member.group_name} ${member.team_name}`) }, group);
       if (member.has_avatar) {
         const inner = member.r - 3;
-        element("image", {
+        retryAvatar(element("image", {
           href: `/api/member-reports/${encodeURIComponent(member.member_pocket_id)}/avatar`,
           x: member.x - inner, y: member.y - inner, width: inner * 2, height: inner * 2,
           "clip-path": "url(#circle-avatar-clip)", preserveAspectRatio: "xMidYMid slice",
-        }, group);
+        }, group), "href");
       }
       const label = element("text", { x: member.x, y: member.y + member.r + 11 }, group);
       label.textContent = member.name;
@@ -344,23 +356,24 @@
         + (member.teammates
           ? `<p class="${isTeamLeader(member) ? "circle-panel-seal" : "report-hint"}">${isTeamLeader(member) ? `${escapeHtml(member.team_name)} 里和全队关系最好的人。` : ""}${teamScoreText(member)}</p>`
           : "")
+        + `<button type="button" class="circle-share-button" data-share-card>生成分享卡片</button>`
         + `<h3>最亲近的成员</h3><ol>${partnerRows.join("")}</ol>`
         + `<h3>同一个圈</h3><p>${circleNames.length ? escapeHtml(circleNames.join("、")) : "她和圈里大多数人都没有来往，单独一个人。"}</p>`
-        + `<button type="button" class="circle-share-button" data-share-card>生成分享卡片</button>`
         + `<a class="circle-panel-link" href="/report/member/${encodeURIComponent(member.member_pocket_id)}">看她的成员年报 →</a>`;
       panel.hidden = false;
       showStories(memberId);
       const panelPosition = getComputedStyle(panel).position;
-      // On phones the panel is a sheet fixed to the bottom of the screen: bring the map to the top
-      // first, then keep her circle above the sheet.
-      if (panelPosition === "fixed") svg.scrollIntoView({ block: "start" });
-      const sheetOverlap = panelPosition === "fixed"
-        ? Math.max(0, svg.getBoundingClientRect().bottom - panel.getBoundingClientRect().top) : 0;
+      // On upright phones the panel covers the whole screen; behind it the map is brought to the
+      // top and zoomed to her circle, so closing the panel shows her circle.
+      if (panelPosition === "fixed") {
+        svg.scrollIntoView({ block: "start" });
+        panel.scrollTop = 0;
+      }
       // Zoom to her own circle; a member alone gets some room around her so it doesn't zoom in too far.
       const circleBox = fitBox([{ x: circle.x, y: circle.y, r: circle.radius }], 40);
       const focusWidth = Math.max(circleBox.w, FOCUS_MIN_WIDTH);
       showView({ x: circle.x - focusWidth / 2, y: circle.y - focusWidth / 2, w: focusWidth, h: focusWidth },
-               panelPosition === "absolute" ? panel.offsetWidth + 24 : 0, sheetOverlap);
+               panelPosition === "absolute" ? panel.offsetWidth + 24 : 0);
     };
     const clearFocus = () => {
       svg.classList.remove("is-focused");
@@ -407,6 +420,7 @@
             ? `<img src="/api/member-reports/${encodeURIComponent(member.member_pocket_id)}/avatar" alt="" loading="lazy">`
             : `<span class="circle-picker-initial">${escapeHtml(member.name.slice(0, 1))}</span>`)
             + `<span>${escapeHtml(member.name)}</span>`;
+          if (member.has_avatar) retryAvatar(button.querySelector("img"), "src");
           section.appendChild(button);
         });
       picker.appendChild(section);
