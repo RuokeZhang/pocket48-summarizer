@@ -280,7 +280,7 @@ class Settings(BaseSettings):
     max_msg48_response_bytes: int = Field(default=40 * 1024 * 1024, ge=1024)
     max_member_index_bytes: int = Field(default=8 * 1024 * 1024, ge=1024)
     annual_report_queue_limit: int = Field(default=20, ge=1, le=500)
-    annual_report_hourly_limit: int = Field(default=3, ge=1, le=100)
+    annual_report_hourly_limit: int = Field(default=6, ge=1, le=100)
     annual_report_cache_hours: int = Field(default=24, ge=1, le=720)
     annual_report_retention_days: int = Field(default=7, ge=1, le=90)
     annual_report_danmaku_concurrency: int = Field(default=2, ge=1, le=8)

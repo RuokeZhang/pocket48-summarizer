@@ -248,14 +248,14 @@ def test_repository_reuses_jobs_and_limits_requests(settings, reports):
     again = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="2.2.2.2")
     assert again.id == first.id
     assert first.queue_position == 1
-    for uid in ("1", "2"):
+    for uid in ("1", "2", "3", "4", "5"):
         reports.enqueue(uid=uid, member=MEMBER, scope="2026", extra_nicknames=[], requester="1.1.1.1")
     with pytest.raises(AppError) as error:
-        reports.enqueue(uid="3", member=MEMBER, scope="2026", extra_nicknames=[], requester="1.1.1.1")
+        reports.enqueue(uid="6", member=MEMBER, scope="2026", extra_nicknames=[], requester="1.1.1.1")
     assert error.value.code == "report_rate_limited"
-    settings.annual_report_queue_limit = 3
+    settings.annual_report_queue_limit = 6
     with pytest.raises(AppError) as error:
-        reports.enqueue(uid="4", member=MEMBER, scope="2026", extra_nicknames=[], requester="3.3.3.3")
+        reports.enqueue(uid="7", member=MEMBER, scope="2026", extra_nicknames=[], requester="3.3.3.3")
     assert error.value.code == "report_queue_full"
 
 
@@ -447,8 +447,8 @@ def test_admins_are_not_rate_limited(settings, repository, reports):
     app = create_app(configured, ApplicationServices(repository=repository))
     body = {"member_pocket_id": "407126", "scope": "2026"}
     with TestClient(app) as visitor:
-        codes = [visitor.post("/api/reports", json={**body, "uid": str(uid)}).status_code for uid in range(1, 5)]
-        assert codes == [202, 202, 202, 429]
+        codes = [visitor.post("/api/reports", json={**body, "uid": str(uid)}).status_code for uid in range(1, 8)]
+        assert codes == [202] * 6 + [429]
     with TestClient(app) as admin:
         admin.post("/login", data={"username": "boss", "password": "boss has a secure password"},
                    follow_redirects=False)
@@ -456,9 +456,9 @@ def test_admins_are_not_rate_limited(settings, repository, reports):
         token = admin.cookies.get(configured.csrf_cookie_name)
         codes = [
             admin.post("/api/reports", json={**body, "uid": str(uid)}, headers={"X-CSRF-Token": token}).status_code
-            for uid in range(20, 25)
+            for uid in range(20, 28)
         ]
-        assert codes == [202] * 5
+        assert codes == [202] * 8
 
 
 async def test_member_list_without_search_fields_is_refreshed_from_snapshot(settings, repository):
