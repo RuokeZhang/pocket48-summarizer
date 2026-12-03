@@ -176,7 +176,7 @@ DANMAKU_EVENT_RE = re.compile(
 )
 SPOKEN_ROOM_TYPES = {"TEXT", "REPLY"}
 # Bump when the statistics change meaning, so cached results are not reused.
-REPORT_VERSION = 11
+REPORT_VERSION = 12
 LIVE_GIFT_RE = re.compile(r"^送给\S+\s*(\d+)个(.+)$")
 
 
@@ -195,6 +195,8 @@ class Replay:
     started_at_ms: int
     title: str
     lines: list[tuple[int, str, str]] = field(default_factory=list)
+    # Danmaku lines per author in the whole live, everyone's, for ranks and 同担搭子.
+    authors: Counter = field(default_factory=Counter)
 
 
 @dataclass(slots=True)
@@ -206,6 +208,12 @@ class AliasWindow:
 
 def normalize_nickname(value: str) -> str:
     return unicodedata.normalize("NFKC", value).casefold().strip()
+
+
+def nickname_core(nickname: str) -> str:
+    """A nickname without its emoji and decorations: 獬廌_💚 and 💚獬廌_🐟 both become 獬廌_."""
+    return "".join(character for character in unicodedata.normalize("NFKC", nickname)
+                   if character == "_" or unicodedata.category(character)[0] in "LN").casefold()
 
 
 def china_time(timestamp_ms: int) -> datetime:
@@ -287,6 +295,56 @@ def _own_lines(replays: list[Replay], windows: list[AliasWindow]):
                 yield replay, sent_ms, author, text
 
 
+def author_counts(lines: list) -> Counter:
+    """Spoken danmaku per author name, without gift and entry notices."""
+    return Counter(author for _, author, text in lines if not DANMAKU_EVENT_RE.match(text.strip()))
+
+
+MEMBER_ACCOUNT_RE = re.compile(r"^(SNH|GNZ|BEJ|CKG|CGT)48-", re.IGNORECASE)
+BUDDY_COUNT = 5
+
+
+def fan_rank_and_buddies(scoped_replays: list[Replay], matched: dict, fan_lines: int,
+                         fan_accounts: dict[str, str], fan_uid: str) -> tuple[dict | None, list[dict]]:
+    """Where the fan ranks among everyone who sent danmaku in these lives, by lines, and the
+    other fans who most often sent danmaku in the same lives she did (her 同担搭子). Others are
+    counted by account: fan_accounts ties danmaku nicknames to account ids (from the member
+    reports), so a fan who renamed counts once; nicknames with no account are told apart by
+    their letters without emoji. Member accounts are left out."""
+    fan_names = {nickname_core(author) or normalize_nickname(author) for lines in matched.values() for _, author, _ in lines}
+    totals: Counter = Counter()
+    together: Counter = Counter()
+    lines_together: Counter = Counter()
+    names_by_key: dict[str, Counter] = defaultdict(Counter)
+    for replay in scoped_replays:
+        attended = replay.live_id in matched
+        seen_in_live = set()
+        for author, count in replay.authors.items():
+            core = nickname_core(author) or normalize_nickname(author)
+            account_id = fan_accounts.get(author)
+            if not core or core in fan_names or account_id == fan_uid or MEMBER_ACCOUNT_RE.match(author):
+                continue
+            key = f"uid:{account_id}" if account_id else core
+            names_by_key[key][author] += count
+            totals[key] += count
+            if attended:
+                lines_together[key] += count
+                seen_in_live.add(key)
+        together.update(seen_in_live)
+    rank = None
+    if fan_lines:
+        rank = {
+            "rank": 1 + sum(1 for count in totals.values() if count > fan_lines),
+            "fans": len(totals) + 1,
+            "beats_percent": math.floor(1000 * sum(1 for count in totals.values() if count < fan_lines) / len(totals)) / 10 if totals else 100,
+        }
+    buddies = [
+        {"name": names_by_key[key].most_common(1)[0][0], "lives": lives, "lines": lines_together[key]}
+        for key, lives in sorted(together.items(), key=lambda item: (-item[1], -lines_together[item[0]], item[0]))[:BUDDY_COUNT]
+    ]
+    return rank, buddies
+
+
 def match_danmaku(
     replays: list[Replay], windows: list[AliasWindow]
 ) -> dict[str, list[tuple[int, str, str]]]:
@@ -354,8 +412,11 @@ def build_report(
     replays: list[Replay],
     extra_nicknames: list[str],
     gift_table: dict | None = None,
+    fan_accounts: dict[str, str] | None = None,
+    fan_uid: str = "",
 ) -> dict:
-    """gift_table: {"prices": {gift name: 鸡腿}, "scores": {gift name: 分 per piece}}."""
+    """gift_table: {"prices": {gift name: 鸡腿}, "scores": {gift name: 分 per piece}}.
+    fan_accounts: {danmaku nickname: account id} in the member's lives, from the member reports."""
     years = SCOPES[scope]
     scope_start = date(years[0], 1, 1)
     scope_end = min(date(years[-1], 12, 31), data_end)
@@ -540,6 +601,8 @@ def build_report(
 
     attended_counts = [len(lines) for lines in matched.values()]
     total_lives = len(scoped_replays)
+    fan_rank, buddies = fan_rank_and_buddies(
+        scoped_replays, matched, sum(1 for item in spoken if item["kind"] == "danmaku"), fan_accounts or {}, fan_uid)
     # The name the fan uses now: whichever nickname was seen most recently anywhere, in this
     # member's lives, in any room, or as the newest entry of the archive's nickname history.
     # (The newest first appearance is not enough: a fan can go back to an older nickname.)
@@ -576,6 +639,8 @@ def build_report(
         "ha": {"count": sum(text.count("哈") for text in all_texts), "longest": max(ha_runs, default=0)},
         "nicknames": nickname_list,
         "gifts": gifts,
+        "fan_rank": fan_rank,
+        "buddies": buddies,
     }
 
 

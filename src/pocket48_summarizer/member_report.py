@@ -18,7 +18,6 @@ import gzip
 import json
 import math
 import re
-import unicodedata
 import zlib
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
@@ -33,6 +32,7 @@ from .annual_report import (
     shrink_avatar,
 )
 from .annual_report_stats import (
+    nickname_core,
     CHINA,
     DANMAKU_EVENT_RE,
     LIVE_GIFT_RE,
@@ -261,29 +261,45 @@ def fan_identities(lives: list[list], room_fans_by_month: dict[str, dict[str, li
     return account_by_name, {account_id: name for account_id, (_, name) in newest_name.items()}
 
 
-def nickname_core(nickname: str) -> str:
-    """A nickname without its emoji and decorations: 獬廌_💚 and 💚獬廌_🐟 both become 獬廌_."""
-    return "".join(character for character in unicodedata.normalize("NFKC", nickname)
-                   if character == "_" or unicodedata.category(character)[0] in "LN").casefold()
-
-
-def _top_by_account(counts: Counter, account_by_name: dict[str, str], newest_name: dict[str, str],
-                    size: int = 5) -> list[dict]:
-    """_top with a renamed fan's nicknames added together under her newest one. A danmaku
-    nickname seen with no account still joins one when, without emoji, it matches nicknames of
-    exactly one account (獬廌_💚 only ever showed in danmaku; 獬廌_ and 💚獬廌_🐟 are UID 921059)."""
+def account_lookup(account_by_name: dict[str, str]):
+    """The account a danmaku nickname belongs to, or None. A nickname seen with no account still
+    joins one when, without emoji, it matches nicknames of exactly one account (獬廌_💚 only ever
+    showed in danmaku; 獬廌_ and 💚獬廌_🐟 are UID 921059)."""
     accounts_by_core: dict[str, set[str]] = defaultdict(set)
     for name, account_id in account_by_name.items():
         if len(nickname_core(name)) >= 2:
             accounts_by_core[nickname_core(name)].add(account_id)
-    merged: Counter = Counter()
-    for name, count in counts.items():
+
+    def account_of(name: str) -> str | None:
         account_id = account_by_name.get(name)
         if account_id is None:
             candidates = accounts_by_core.get(nickname_core(name), set())
             account_id = next(iter(candidates)) if len(candidates) == 1 else None
+        return account_id
+    return account_of
+
+
+def _top_by_account(counts: Counter, account_by_name: dict[str, str], newest_name: dict[str, str],
+                    size: int = 5) -> list[dict]:
+    """_top with a renamed fan's nicknames added together under her newest one."""
+    account_of = account_lookup(account_by_name)
+    merged: Counter = Counter()
+    for name, count in counts.items():
+        account_id = account_of(name)
         merged[newest_name[account_id] if account_id else name] += count
     return _top(merged, size)
+
+
+def danmaku_accounts(lives: list[list], live_aggregates: dict[str, dict],
+                     room_fans_by_month: dict[str, dict[str, list]],
+                     room_gifts_by_month: dict[str, dict[str, list]], live_ranks: dict[str, list[list]],
+                     nickname_history: dict[str, list[list]] | None) -> dict[str, str]:
+    """Account id of every danmaku nickname in her lives that belongs to exactly one account,
+    so the fan report can rank fans and find 同担搭子 by account instead of by nickname."""
+    account_by_name, _ = fan_identities(lives, room_fans_by_month, room_gifts_by_month, live_ranks, nickname_history)
+    account_of = account_lookup(account_by_name)
+    names = {name for aggregate in live_aggregates.values() for name in aggregate["authors"]}
+    return {name: account_id for name in names if (account_id := account_of(name))}
 
 
 def period_stats(
@@ -1507,17 +1523,23 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                     "SELECT member_pocket_id, payload_blob FROM member_archive WHERE kind = 'fan_nicknames'")
             }
         reports = []
+        fan_accounts: dict[str, dict[str, str]] = {}
         for member in scanned:
             archived = load_archive(archive, member.pocket_id, "messages") or {"rows": [], "truncated_months": []}
             room_fans = load_archive(archive, member.pocket_id, "room_fans")
+            lives = load_archive(archive, member.pocket_id, "lives") or []
+            live_ranks = load_archive(archive, member.pocket_id, "live_ranks") or {}
+            fan_accounts[member.pocket_id] = danmaku_accounts(
+                lives, aggregates[member.pocket_id], (room_fans or {}).get("fans_by_month") or {},
+                (room_fans or {}).get("gifts_by_month") or {}, live_ranks, fan_nickname_history)
             result = build_member_report(
                 member=member, data_end=china_today(),
-                lives=load_archive(archive, member.pocket_id, "lives") or [],
+                lives=lives,
                 live_aggregates=aggregates[member.pocket_id],
                 messages=own_room_messages(member.name, _room_messages(archived["rows"]), set(by_name)),
                 room_fans_by_month=(room_fans or {}).get("fans_by_month") or {},
                 room_gifts_by_month=(room_fans or {}).get("gifts_by_month") or {},
-                live_ranks=load_archive(archive, member.pocket_id, "live_ranks") or {},
+                live_ranks=live_ranks,
                 interactions=interactions[member.pocket_id], partner_names=by_id,
                 background_texts=[text for owner_id, text in background if owner_id != member.pocket_id],
                 gift_table=gift_table, live_topics=live_topics,
@@ -1572,6 +1594,11 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                 result["member_avatar"] = stored["avatar"] if stored else None
             result["generated_at"] = _now()
             with main_database.connect() as connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO member_fan_accounts (member_pocket_id, accounts_blob, generated_at) VALUES (?, ?, ?)",
+                    (member.pocket_id, zlib.compress(json.dumps(fan_accounts[member.pocket_id], ensure_ascii=False).encode()),
+                     result["generated_at"]),
+                )
                 connection.execute("DELETE FROM member_reports WHERE member_pocket_id = ?", (member.pocket_id,))
                 connection.execute(
                     "INSERT INTO member_reports "

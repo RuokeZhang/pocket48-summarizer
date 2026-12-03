@@ -18,6 +18,7 @@ import logging
 import secrets
 import uuid
 import zlib
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,7 @@ from .annual_report_stats import (
     SCOPES,
     Replay,
     RoomMessage,
+    author_counts,
     build_alias_windows,
     build_report,
     normalize_nickname,
@@ -334,7 +336,7 @@ class AnnualReportRepository:
 
     def cached_replays(
         self, member_pocket_id: str, keep_author
-    ) -> dict[str, tuple[str, str, int, list]]:
+    ) -> dict[str, tuple[str, str, int, list, Counter]]:
         """Read cached lives one row at a time, keeping only lines whose author
         passes keep_author, so a popular member never sits in memory whole."""
         cached = {}
@@ -344,10 +346,13 @@ class AnnualReportRepository:
                 (member_pocket_id,),
             )
             for row in cursor:
-                lines = []
+                lines, authors = [], Counter()
                 if row["lines_blob"]:
-                    lines = [line for line in json.loads(zlib.decompress(row["lines_blob"])) if keep_author(line[1])]
-                cached[row["live_id"]] = (row["status"], row["title"], row["started_at_ms"], lines)
+                    every_line = json.loads(zlib.decompress(row["lines_blob"]))
+                    authors = author_counts(every_line)
+                    lines = [line for line in every_line if keep_author(line[1])]
+                    del every_line
+                cached[row["live_id"]] = (row["status"], row["title"], row["started_at_ms"], lines, authors)
         return cached
 
     def store_replay(
@@ -446,6 +451,13 @@ class AnnualReportRepository:
                 (pocket_id,),
             ).fetchone()
         return json.loads(row["stories"] or "{}") if row else {}
+
+    def member_fan_accounts(self, pocket_id: str) -> dict[str, str]:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT accounts_blob FROM member_fan_accounts WHERE member_pocket_id = ?", (pocket_id,)
+            ).fetchone()
+        return json.loads(zlib.decompress(row["accounts_blob"])) if row else {}
 
     def member_partner_lists(self) -> list[dict]:
         with self.database.connect() as connection:
@@ -671,6 +683,8 @@ class AnnualReportWorker:
             replays=replays,
             extra_nicknames=job.extra_nicknames,
             gift_table=await self._gift_table(),
+            fan_accounts=await asyncio.to_thread(self.repository.member_fan_accounts, job.member_pocket_id),
+            fan_uid=job.uid,
         )
         result["notes"] = {"archive_truncated": truncated, "unreadable_lives": failed}
         latest_avatar = next((message.avatar for message in reversed(messages) if message.avatar), "")
@@ -766,9 +780,9 @@ class AnnualReportWorker:
         missing = []
         for live_id, started_at_ms in live_list:
             if live_id in cached:
-                status, title, cached_start, lines = cached[live_id]
+                status, title, cached_start, lines, authors = cached[live_id]
                 if status == "read":
-                    replays.append(Replay(live_id, cached_start, title, [tuple(line) for line in lines]))
+                    replays.append(Replay(live_id, cached_start, title, [tuple(line) for line in lines], authors))
             else:
                 missing.append((live_id, started_at_ms))
         semaphore = asyncio.Semaphore(self.settings.annual_report_danmaku_concurrency)
@@ -790,8 +804,9 @@ class AnnualReportWorker:
                     )
                     if lines is not None:
                         own_lines = [line for line in lines if keep_author(line[1])]
+                        authors = author_counts(lines)
                         del lines
-                        replays.append(Replay(live_id, started_at_ms, metadata.title, own_lines))
+                        replays.append(Replay(live_id, started_at_ms, metadata.title, own_lines, authors))
                 except AppError as exc:
                     if exc.code != "replay_not_ready":
                         failed += 1

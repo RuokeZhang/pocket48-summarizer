@@ -3386,6 +3386,13 @@ code { color: #d4c8ff; }
 .circle-panel li small { display: block; color: #8c93a6; font-size: 12px; }
 .circle-panel-close { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: #aab0bf; font-size: 22px; cursor: pointer; }
 .circle-panel-link { display: inline-block; margin-top: 14px; color: #ff8bad; }
+.circle-share-button { display: block; width: 100%; margin-top: 14px; padding: 9px 12px; border: 1px solid #ff6b5b; border-radius: 8px; background: rgba(255, 107, 91, 0.14); color: #ffd9d3; font: inherit; font-weight: 700; cursor: pointer; }
+.circle-share-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(8, 9, 14, 0.82); }
+.circle-share-sheet { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(480px, 100%); max-height: 100%; }
+.circle-share-sheet img { display: block; max-width: 100%; max-height: calc(100vh - 140px); border-radius: 10px; object-fit: contain; }
+.circle-share-actions { display: flex; gap: 10px; }
+.circle-share-actions a, .circle-share-actions button { padding: 8px 18px; border: 1px solid #3a3f52; border-radius: 8px; background: #20232f; color: #f4f1fb; font: inherit; text-decoration: none; cursor: pointer; }
+.circle-share-actions a { border-color: #ff6b5b; background: #ff6b5b; color: #1b1c27; font-weight: 700; }
 @media (max-width: 640px) {
   .circle-map { height: auto; aspect-ratio: 1 / 1.15; }
   .circle-toolbar #circle-search { flex: 1 0 100%; }

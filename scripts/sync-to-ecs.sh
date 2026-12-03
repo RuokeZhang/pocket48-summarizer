@@ -33,6 +33,7 @@ PUSH_TABLES=(
   ai_cover_assets
   video_clip_exports
   member_reports
+  member_fan_accounts
   election_analysis
   interaction_rankings
 )
@@ -41,7 +42,7 @@ DRY_RUN=false
 for argument in "$@"; do
   case "$argument" in
     --dry-run) DRY_RUN=true ;;
-    --reports-only) PUSH_TABLES=(member_reports election_analysis interaction_rankings) ;;
+    --reports-only) PUSH_TABLES=(member_reports member_fan_accounts election_analysis interaction_rankings) ;;
     *) echo "Unknown option: $argument" >&2; exit 1 ;;
   esac
 done

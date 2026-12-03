@@ -346,6 +346,7 @@
           : "")
         + `<h3>最亲近的成员</h3><ol>${partnerRows.join("")}</ol>`
         + `<h3>同一个圈</h3><p>${circleNames.length ? escapeHtml(circleNames.join("、")) : "她和圈里大多数人都没有来往，单独一个人。"}</p>`
+        + `<button type="button" class="circle-share-button" data-share-card>生成分享卡片</button>`
         + `<a class="circle-panel-link" href="/report/member/${encodeURIComponent(member.member_pocket_id)}">看她的成员年报 →</a>`;
       panel.hidden = false;
       showStories(memberId);
@@ -431,10 +432,154 @@
       }, 200);
     });
 
+    // A share card: her, her five closest members with their stories, and her circle, as one picture.
+    const SHARE_WIDTH = 1080;
+    const SHARE_PAD = 72;
+    const SHARE_PARTNERS = 5;
+    const loadImage = (url) => new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = url;
+    });
+    const drawShareCard = async (memberId) => {
+      const member = members.get(memberId);
+      const partners = member.partners.filter((partner) => members.has(partner.member_pocket_id)).slice(0, SHARE_PARTNERS);
+      const circle = circles.find((candidate) => candidate.memberIds.includes(memberId));
+      const circleNames = circle.memberIds.filter((id) => id !== memberId).map((id) => members.get(id).name);
+      showStories(memberId);
+      const stories = await storyCache.get(memberId);
+      const people = [member, ...partners.map((partner) => members.get(partner.member_pocket_id))];
+      const pictures = new Map(await Promise.all(people.map(async (person) => [person.member_pocket_id,
+        person.has_avatar ? await loadImage(`/api/member-reports/${encodeURIComponent(person.member_pocket_id)}/avatar`) : null])));
+      const fontFamily = getComputedStyle(document.body).fontFamily;
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      const font = (size, weight = 400) => `${weight} ${size}px ${fontFamily}`;
+      const wrapLines = (text, size, width) => {
+        context.font = font(size);
+        const lines = [];
+        let line = "";
+        for (const character of text) {
+          if (line && context.measureText(line + character).width > width) {
+            lines.push(line);
+            line = character;
+          } else {
+            line += character;
+          }
+        }
+        if (line) lines.push(line);
+        return lines;
+      };
+      const textWidth = SHARE_WIDTH - SHARE_PAD * 2;
+      const storyX = SHARE_PAD + 96 + 28;
+      const rows = partners.map((partner) => {
+        const story = stories[partner.member_pocket_id] || "";
+        const storyLines = story ? wrapLines(`「${story}」`, 30, SHARE_WIDTH - SHARE_PAD - storyX) : [];
+        return { partner, storyLines, height: Math.max(96, 56 + storyLines.length * 44) + 36 };
+      });
+      const circleLines = wrapLines(circleNames.length ? circleNames.join("、") : "她单独一个人。", 32, textWidth);
+      const height = 500 + 80 + rows.reduce((sum, row) => sum + row.height, 0) + 80 + circleLines.length * 48 + 170;
+      canvas.width = SHARE_WIDTH;
+      canvas.height = height;
+
+      const avatar = (person, centerX, centerY, radius) => {
+        context.fillStyle = inkOf.get(teamKeyOf(person));
+        context.beginPath();
+        context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+        context.fill();
+        const inner = radius - Math.max(4, radius / 16);
+        const picture = pictures.get(person.member_pocket_id);
+        context.save();
+        context.beginPath();
+        context.arc(centerX, centerY, inner, 0, Math.PI * 2);
+        context.clip();
+        if (picture) {
+          context.drawImage(picture, centerX - inner, centerY - inner, inner * 2, inner * 2);
+        } else {
+          context.fillStyle = "#2b303d";
+          context.fillRect(centerX - inner, centerY - inner, inner * 2, inner * 2);
+          context.fillStyle = "#f4f1fb";
+          context.font = font(Math.round(inner), 700);
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(person.name.slice(0, 1), centerX, centerY);
+        }
+        context.restore();
+      };
+      const write = (text, x, y, size, color, weight = 400, align = "left") => {
+        context.font = font(size, weight);
+        context.fillStyle = color;
+        context.textAlign = align;
+        context.textBaseline = "alphabetic";
+        context.fillText(text, x, y);
+      };
+
+      context.fillStyle = "#1b1c27";
+      context.fillRect(0, 0, SHARE_WIDTH, height);
+      const glow = context.createRadialGradient(SHARE_WIDTH / 2, 190, 40, SHARE_WIDTH / 2, 190, 520);
+      glow.addColorStop(0, `${inkOf.get(teamKeyOf(member))}66`);
+      glow.addColorStop(1, "rgba(27, 28, 39, 0)");
+      context.fillStyle = glow;
+      context.fillRect(0, 0, SHARE_WIDTH, 700);
+      write("POCKET48 · 好友圈", SHARE_PAD, 76, 28, "#aab0bf", 600);
+      write("2026", SHARE_WIDTH - SHARE_PAD, 76, 28, "#aab0bf", 600, "right");
+      avatar(member, SHARE_WIDTH / 2, 230, 110);
+      write(`${member.name}的好友圈`, SHARE_WIDTH / 2, 420, 64, "#f4f1fb", 800, "center");
+      write(`${member.group_name} ${member.team_name}`, SHARE_WIDTH / 2, 472, 30, inkOf.get(teamKeyOf(member)), 600, "center");
+
+      let y = 580;
+      write("最亲近的成员", SHARE_PAD, y, 34, "#ff8bad", 700);
+      y += 40;
+      rows.forEach(({ partner, storyLines, height: rowHeight }) => {
+        const partnerMember = members.get(partner.member_pocket_id);
+        avatar(partnerMember, SHARE_PAD + 48, y + 48, 48);
+        write(partnerMember.name, storyX, y + 40, 38, "#f4f1fb", 700);
+        write(`互动 ${partner.total.toLocaleString()} 次`, SHARE_WIDTH - SHARE_PAD, y + 40, 28, "#aab0bf", 400, "right");
+        storyLines.forEach((line, index) => write(line, storyX, y + 92 + index * 44, 30, "#e3deec"));
+        y += rowHeight;
+      });
+      y += 40;
+      write("同一个圈", SHARE_PAD, y, 34, "#ff8bad", 700);
+      y += 56;
+      circleLines.forEach((line) => {
+        write(line, SHARE_PAD, y, 32, "#e3deec");
+        y += 48;
+      });
+      context.fillStyle = "#2b303d";
+      context.fillRect(SHARE_PAD, height - 130, textWidth, 2);
+      write("来自口袋48公开房间留言、弹幕和互相提到的次数", SHARE_PAD, height - 76, 26, "#8a8fa0");
+      write("p48.ruokezhang.com/report/circles", SHARE_PAD, height - 36, 26, "#ff8bad", 600);
+      return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    };
+    const openShareCard = async (memberId) => {
+      const member = members.get(memberId);
+      const overlay = document.createElement("div");
+      overlay.className = "circle-share-overlay";
+      overlay.innerHTML = `<div class="circle-share-sheet"><p class="report-hint">正在生成分享卡片……</p></div>`;
+      document.body.appendChild(overlay);
+      overlay.addEventListener("click", (event) => {
+        if (event.target === overlay || event.target.closest("[data-share-close]")) overlay.remove();
+      });
+      const blob = await drawShareCard(memberId);
+      const fileName = `${member.name}的好友圈.png`;
+      const file = new File([blob], fileName, { type: "image/png" });
+      const canShare = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+      const url = URL.createObjectURL(blob);
+      overlay.querySelector(".circle-share-sheet").innerHTML = `<img src="${url}" alt="${escapeHtml(fileName)}">`
+        + `<p class="report-hint">手机上也可以长按图片保存。</p>`
+        + `<div class="circle-share-actions"><a download="${escapeHtml(fileName)}" href="${url}">保存图片</a>`
+        + (canShare ? `<button type="button" data-share-send>分享</button>` : "")
+        + `<button type="button" data-share-close>关闭</button></div>`;
+      const sendButton = overlay.querySelector("[data-share-send]");
+      if (sendButton) sendButton.addEventListener("click", () => navigator.share({ files: [file] }).catch(() => {}));
+    };
+
     panel.addEventListener("click", (event) => {
       const button = event.target.closest("button");
       if (!button) return;
-      if (button.classList.contains("circle-panel-close")) clearFocus();
+      if (button.hasAttribute("data-share-card")) openShareCard(focusedId);
+      else if (button.classList.contains("circle-panel-close")) clearFocus();
       else focus(button.dataset.member);
     });
     search.addEventListener("change", () => {

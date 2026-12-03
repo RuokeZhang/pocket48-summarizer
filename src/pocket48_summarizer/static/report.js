@@ -623,6 +623,33 @@
         return topLivesSection(q, yy, report);
       });
     }
+    const fanRank = report.fan_rank;
+    if (fanRank) {
+      section(true, (q, sy) => {
+        let yy = chapter(q, sy, true, "CH.9", "FAN RANK", `你是${report.member_name}的第几号粉丝？`, `第${fmt(fanRank.rank)}号`,
+          `按她直播里的弹幕句数排：${fmt(fanRank.fans)}位发过弹幕的人里你排第${fmt(fanRank.rank)}，超过了${fanRank.beats_percent}%的人。改过名的人按账号合并。`);
+        frame(q, PAD + 4, yy + 24, CW - 8, 200, C.navyPanel, C.pink);
+        text(q, `No.${fmt(fanRank.rank)}`, W / 2, yy + 56, 96, C.pink, "center");
+        text(q, `共${fmt(fanRank.fans)}人`, W / 2, yy + 172, 24, C.lightMuted, "center");
+        return yy + 240;
+      });
+    }
+    const buddies = report.buddies || [];
+    if (buddies.length) {
+      section(false, (q, sy) => {
+        let yy = chapter(q, sy, false, "CH.10", "BUDDIES", "你的同担搭子", `你和${buddies[0].name}在${buddies[0].lives}场直播里一起发弹幕`,
+          "和你在同一场直播里发过弹幕的场次最多的人，改过名的按账号合并。");
+        yy += 28;
+        const most = Math.max(1, ...buddies.map((buddy) => buddy.lives));
+        buddies.forEach((buddy) => {
+          text(q, wrap(q, buddy.name, 220, 24)[0], PAD, yy + 4, 24, C.ink);
+          rect(q, PAD + 236, yy + 12, Math.max(4, Math.round(buddy.lives / most * 300 / 4) * 4), 18, C.accent);
+          text(q, `${buddy.lives}场`, W - PAD, yy + 4, 24, C.ink, "right");
+          yy += 44;
+        });
+        return yy + 8;
+      });
+    }
     if (dark === false) { y = divider(p, y, C.cream, C.navy); }
     y = footer(p, y, report);
     return y;

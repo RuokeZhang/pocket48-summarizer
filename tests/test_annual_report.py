@@ -17,9 +17,11 @@ from pocket48_summarizer.annual_report_stats import (
     REPORT_VERSION,
     Replay,
     RoomMessage,
+    author_counts,
     build_alias_windows,
     build_report,
     extract_catchphrases,
+    fan_rank_and_buddies,
     match_danmaku,
     parse_lrc_lines,
 )
@@ -564,6 +566,35 @@ def test_gift_price_table_drops_ambiguous_names_and_keeps_score_gifts_apart():
         "rules": [{"name": "命定水晶", "scorePerUnit": "9"}, {"name": "娃娃机", "historicalCost": 1200}],
     })
     assert table == {"prices": {"荧光棒": 5, "高级马卡龙": 1048}, "scores": {"命定水晶": 9.0}}
+
+def test_fan_rank_and_buddies_count_everyone_in_her_lives():
+    def live(live_id, day, lines):
+        return Replay(live_id, ms(2025, 5, day), "直播", [line for line in lines if line[1] == "成早Ruoke"],
+                      author_counts(lines))
+    replays = [
+        live("a", 1, [(1, "成早Ruoke", "来了"), (2, "小红", "晚上好"), (3, "小红💚", "好看"),
+                      (4, "小蓝", "哈哈"), (5, "SNH48-杨晔", "谢谢"), (6, "小红", "送给SNH48-杨晔 1个荧光棒-X")]),
+        live("b", 2, [(1, "成早Ruoke", "晚安"), (2, "成早Ruoke", "明天见"), (3, "小蓝", "晚安")]),
+        live("c", 3, [(1, "大户", "1"), (2, "大户", "2"), (3, "大户", "3"), (4, "大户", "4"), (5, "小蓝", "我在")]),
+    ]
+    report = build_report(
+        member_name="杨晔", scope="2025-2026", data_end=date(2026, 11, 26), archive_nicknames=[],
+        room_messages=[], replays=replays, extra_nicknames=["成早Ruoke"], gift_table={"prices": {}, "scores": {}},
+    )
+    assert report["fan_rank"] == {"rank": 2, "fans": 4, "beats_percent": 33.3}
+    assert report["buddies"] == [{"name": "小蓝", "lives": 2, "lines": 2}, {"name": "小红", "lives": 1, "lines": 2}]
+
+
+def test_fan_rank_merges_renamed_fans_by_account():
+    lines = [(1, "成早Ruoke", "来了"), (2, "成早Ruoke", "晚安"), (3, "成早Ruoke", "明天见"),
+             (4, "野生的金闪闪", "1"), (5, "野生的金闪闪", "2"), (6, "娜就家养的金闪闪✌️", "3"),
+             (7, "Ruoke小号", "我也在"), (8, "路人", "你好")]
+    replay = Replay("a", ms(2026, 5, 1), "直播", lines[:3], author_counts(lines))
+    fan_accounts = {"野生的金闪闪": "42", "娜就家养的金闪闪✌️": "42", "Ruoke小号": "7"}
+    rank, buddies = fan_rank_and_buddies([replay], {"a": lines[:3]}, 3, fan_accounts, "7")
+    assert rank == {"rank": 1, "fans": 3, "beats_percent": 50.0}
+    assert buddies == [{"name": "野生的金闪闪", "lives": 1, "lines": 3}, {"name": "路人", "lives": 1, "lines": 1}]
+
 
 def test_cached_danmaku_is_filtered_while_reading(reports):
     reports.store_replay("407126", "1", ms(2026, 1, 1), "直播", [(1, "小明", "来了"), (2, "路人", "你好")])
