@@ -243,6 +243,27 @@ def test_buddies_who_share_the_report_member_come_first(reports):
     assert reports.fan_super_buddies("2", "2026", "杨晔") is None
 
 
+def test_old_reports_lose_their_poster_but_still_count(settings, repository, reports):
+    old = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=["成早117"], requester="1.1.1.1")
+    recent = reports.enqueue(uid="1", member=MEMBER, scope="2026", extra_nicknames=[], requester="1.1.1.1")
+    for job in (old, recent):
+        reports.complete(job.id, {"display_name": "成早117"})
+    with reports.database.connect() as connection:
+        connection.execute("UPDATE annual_report_jobs SET created_at = '2026-01-01T00:00:00+00:00' WHERE id = ?",
+                           (old.id,))
+    assert reports.clear_expired() == 1
+    assert reports.clear_expired() == 0
+    with reports.database.connect() as connection:
+        row = connection.execute("SELECT * FROM annual_report_jobs WHERE id = ?", (old.id,)).fetchone()
+    assert (row["status"], row["result_json"], row["cache_key"], row["requester_hash"], row["extra_nicknames_json"]) == (
+        "completed", None, "", "", "[]")
+    assert reports.get(recent.id).result == {"display_name": "成早117"}
+    assert reports.job_stats("2026-12-01T00:00:00+00:00", "2026-11-25T00:00:00+00:00")["total"] == 2
+    with TestClient(create_app(settings, ApplicationServices(repository=repository))) as client:
+        assert client.get(f"/api/reports/{old.id}").status_code == 404
+        assert client.get(f"/api/reports/{recent.id}").status_code == 200
+
+
 def test_repository_reuses_jobs_and_limits_requests(settings, reports):
     first = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="1.1.1.1")
     again = reports.enqueue(uid="367554", member=MEMBER, scope="2026", extra_nicknames=[], requester="2.2.2.2")

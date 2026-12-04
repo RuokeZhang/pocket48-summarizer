@@ -327,11 +327,19 @@ class AnnualReportRepository:
                 (_now().isoformat(),),
             ).rowcount
 
-    def delete_expired(self) -> int:
+    def clear_expired(self) -> int:
+        """Old reports lose their poster, cache key, requester hash and typed nicknames, so
+        nothing tied to a fan or visitor stays. The bare row is kept so the admin counts
+        cover every report ever made."""
         cutoff = (_now() - timedelta(days=self.settings.annual_report_retention_days)).isoformat()
         with self.database.connect() as connection:
             return connection.execute(
-                "DELETE FROM annual_report_jobs WHERE status IN ('completed', 'failed') AND created_at < ?",
+                """
+                UPDATE annual_report_jobs
+                SET result_json = NULL, cache_key = '', requester_hash = '', extra_nicknames_json = '[]'
+                WHERE status IN ('completed', 'failed') AND created_at < ?
+                  AND (result_json IS NOT NULL OR cache_key != '' OR requester_hash != '')
+                """,
                 (cutoff,),
             ).rowcount
 
@@ -592,7 +600,7 @@ class AnnualReportWorker:
             try:
                 await self._refresh_member_index_if_due()
                 await asyncio.to_thread(self.repository.recover_expired)
-                await asyncio.to_thread(self.repository.delete_expired)
+                await asyncio.to_thread(self.repository.clear_expired)
                 job = None
                 if not self.settings.worker_maintenance_path.exists():
                     job = await asyncio.to_thread(

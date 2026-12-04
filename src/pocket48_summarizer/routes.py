@@ -2682,7 +2682,7 @@ async def annual_report_status(request: Request, job_id: str) -> dict:
         if re.fullmatch(r"[0-9a-f]{32}", job_id)
         else None
     )
-    if job is None:
+    if job is None or (job.status == "completed" and job.result is None):
         raise AppError("report_not_found", "报告不存在或已过期", False)
     return public_report_payload(job)
 
