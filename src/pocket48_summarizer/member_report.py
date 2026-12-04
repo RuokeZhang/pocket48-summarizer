@@ -318,6 +318,8 @@ OSHI_MIN_LINES = 30
 OSHI_MIN_ROOM = 30
 OSHI_MIN_SHARE = 0.05
 SUPER_BUDDY_COUNT = 5
+POINTS_OSHI_MIN = 1.0
+OVERLAP_TOP_N = 5
 SAME_OWNER_ALIKE_RENAMES = 2
 SAME_OWNER_MANY_RENAMES = 10
 ALIKE_NAME_RATIO = 0.8
@@ -384,15 +386,11 @@ def fan_activity(lives: list[list], live_aggregates: dict[str, dict], danmaku_ac
     return activity
 
 
-def super_buddies(activity_by_member: dict[str, dict[str, dict[int, list[int]]]], member_names: dict[str, str],
-                  account_names: dict[str, str], years: tuple[int, ...],
-                  same_owner: dict[str, set[str]] | None = None) -> dict[str, dict]:
-    """Each fan's 推 in these years and her 超级搭子: the fans who share the most 推 with her
-    (at least two), closest first; ties go to those more active with the shared members.
-    Accounts that look like her own (same_owner) are not her 搭子. A fan with two or more 推 also
-    gets "buddies_by_oshi": {member name: her closest 搭子 who share that member}.
-    Returns {account id: {"oshi": [member names], "share": percent of her words that went to her
-    first 推, "buddies": [{"name", "shared": [member names]}]}} for every fan with a 推."""
+def activity_oshi(activity_by_member: dict[str, dict[str, dict[int, list[int]]]],
+                  years: tuple[int, ...]) -> tuple[dict[str, dict[str, int]], Counter]:
+    """Each fan's 推 by what she said: {account id: {member id: lines + room messages}} and her
+    total over every member. A member is her 推 when she was active there (OSHI_MIN_*) and it
+    is at least OSHI_MIN_SHARE of everything she said, so box accounts posting everywhere have none."""
     totals: Counter = Counter()
     active: dict[str, dict[str, int]] = defaultdict(dict)
     for member_id, accounts in activity_by_member.items():
@@ -402,12 +400,94 @@ def super_buddies(activity_by_member: dict[str, dict[str, dict[int, list[int]]]]
             if (lives >= OSHI_MIN_LIVES and lines >= OSHI_MIN_LINES) or room >= OSHI_MIN_ROOM:
                 active[account_id][member_id] = lines + room
     score: dict[str, dict[str, int]] = defaultdict(dict)
-    supporters: dict[str, set[str]] = defaultdict(set)
     for account_id, by_member in active.items():
         for member_id, amount in by_member.items():
             if amount >= OSHI_MIN_SHARE * totals[account_id]:
                 score[account_id][member_id] = amount
-                supporters[member_id].add(account_id)
+    return score, totals
+
+
+def fan_points(lives: list[list], live_aggregates: dict[str, dict], danmaku_account: dict[str, str],
+               room_gifts_by_month: dict[str, dict[str, list]], scores: dict[str, float]) -> dict[str, dict[int, float]]:
+    """{account id: {year: election points she sent this member}}. Room gifts are archived by
+    account id; live gifts come from the danmaku, which list them only since May 2026, under
+    nicknames tied to exactly one account. Member accounts are left out."""
+    points: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    started = {live[0]: live[1] for live in lives}
+    for live_id, aggregate in live_aggregates.items():
+        if live_id not in started:
+            continue
+        year = china_time(started[live_id]).year
+        for (name, gift), count in aggregate["gift_senders"].items():
+            account_id = danmaku_account.get(name)
+            if account_id and gift in scores and not MEMBER_ACCOUNT_RE.match(name):
+                points[account_id][year] += scores[gift] * count
+    for month, senders in room_gifts_by_month.items():
+        year = int(month[:4])
+        for account_id, (name, gift_counts) in senders.items():
+            if MEMBER_ACCOUNT_RE.match(name or ""):
+                continue
+            for gift, count in gift_counts.items():
+                if gift in scores:
+                    points[account_id][year] += scores[gift] * count
+    return points
+
+
+def points_oshi(points_by_member: dict[str, dict[str, dict[int, float]]], years: tuple[int, ...]) -> dict[str, set[str]]:
+    """Each fan's 推 by election points: {account id: {member ids}}, the members she sent at
+    least POINTS_OSHI_MIN points and at least OSHI_MIN_SHARE of all her points."""
+    totals: Counter = Counter()
+    given: dict[str, dict[str, float]] = defaultdict(dict)
+    for member_id, accounts in points_by_member.items():
+        for account_id, by_year in accounts.items():
+            amount = sum(by_year.get(year, 0) for year in years)
+            if amount:
+                totals[account_id] += amount
+                given[account_id][member_id] = amount
+    return {account_id: oshi for account_id, by_member in given.items()
+            if (oshi := {member_id for member_id, amount in by_member.items()
+                         if amount >= POINTS_OSHI_MIN and amount >= OSHI_MIN_SHARE * totals[account_id]})}
+
+
+def fan_overlap(oshi_by_account: dict[str, set[str]], member_names: dict[str, str],
+                same_owner: dict[str, set[str]]) -> dict[str, dict]:
+    """For each member: how many fans 推 her, how many of them 推 only her, and the members
+    who share the most of her fans. One owner's look-alike accounts count as one fan.
+    Returns {member id: {"fans", "only_her", "shared": [{"name", "fans"}]}}."""
+    oshi_by_owner: dict[str, set[str]] = defaultdict(set)
+    for account_id, oshi in oshi_by_account.items():
+        oshi_by_owner[min([account_id, *same_owner.get(account_id, ())])] |= oshi
+    fans_by_member: dict[str, set[str]] = defaultdict(set)
+    for owner_id, oshi in oshi_by_owner.items():
+        for member_id in oshi:
+            fans_by_member[member_id].add(owner_id)
+    overlap = {}
+    for member_id, fans in fans_by_member.items():
+        shared = Counter(other_id for fan in fans for other_id in oshi_by_owner[fan] if other_id != member_id)
+        overlap[member_id] = {
+            "fans": len(fans),
+            "only_her": sum(1 for fan in fans if len(oshi_by_owner[fan]) == 1),
+            "shared": [{"name": member_names[other_id], "fans": count}
+                       for other_id, count in sorted(shared.items(), key=lambda item: (-item[1], member_names[item[0]]))
+                       [:OVERLAP_TOP_N]],
+        }
+    return overlap
+
+
+def super_buddies(activity_by_member: dict[str, dict[str, dict[int, list[int]]]], member_names: dict[str, str],
+                  account_names: dict[str, str], years: tuple[int, ...],
+                  same_owner: dict[str, set[str]] | None = None) -> dict[str, dict]:
+    """Each fan's 推 in these years and her 超级搭子: the fans who share the most 推 with her
+    (at least two), closest first; ties go to those more active with the shared members.
+    Accounts that look like her own (same_owner) are not her 搭子. A fan with two or more 推 also
+    gets "buddies_by_oshi": {member name: her closest 搭子 who share that member}.
+    Returns {account id: {"oshi": [member names], "share": percent of her words that went to her
+    first 推, "buddies": [{"name", "shared": [member names]}]}} for every fan with a 推."""
+    score, totals = activity_oshi(activity_by_member, years)
+    supporters: dict[str, set[str]] = defaultdict(set)
+    for account_id, oshi in score.items():
+        for member_id in oshi:
+            supporters[member_id].add(account_id)
     results = {}
     for account_id, oshi in score.items():
         if account_names.get(account_id, DELETED_ACCOUNT_NAME) == DELETED_ACCOUNT_NAME:
@@ -1670,6 +1750,7 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
         reports = []
         fan_accounts: dict[str, dict[str, str]] = {}
         activity_by_member: dict[str, dict[str, dict[int, list[int]]]] = {}
+        points_by_member: dict[str, dict[str, dict[int, float]]] = {}
         account_names: dict[str, str] = {}
         account_name_activity: dict[str, int] = {}
         for member in scanned:
@@ -1683,6 +1764,9 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
             activity = fan_activity(lives, aggregates[member.pocket_id], fan_accounts[member.pocket_id],
                                     (room_fans or {}).get("fans_by_month") or {})
             activity_by_member[member.pocket_id] = activity
+            points_by_member[member.pocket_id] = fan_points(
+                lives, aggregates[member.pocket_id], fan_accounts[member.pocket_id],
+                (room_fans or {}).get("gifts_by_month") or {}, gift_table.get("scores") or {})
             # A fan is named by her newest nickname as seen by the member she is most active with.
             for account_id, by_year in activity.items():
                 total = sum(sum(counts) for counts in by_year.values())
@@ -1730,6 +1814,13 @@ async def generate(settings: Settings, member_ids: list[str]) -> None:
                     [(account_id, scope, json.dumps(result, ensure_ascii=False)) for account_id, result
                      in super_buddies(activity_by_member, member_names, account_names, years, same_owner).items()],
                 )
+        activity_overlap = fan_overlap({account_id: set(oshi) for account_id, oshi
+                                        in activity_oshi(activity_by_member, (REPORT_YEAR,))[0].items()},
+                                       member_names, same_owner)
+        points_overlap = fan_overlap(points_oshi(points_by_member, (REPORT_YEAR,)), member_names, same_owner)
+        for result in reports:
+            result["fan_overlap"] = {"activity": activity_overlap.get(result["member_pocket_id"]),
+                                     "points": points_overlap.get(result["member_pocket_id"])}
         add_percentiles(reports)
         add_mood_percentiles(reports)
         add_mood_scores(reports)

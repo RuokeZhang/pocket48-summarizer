@@ -24,9 +24,12 @@ from pocket48_summarizer.member_report import (
     duration_seconds,
     fan_activity,
     fan_identities,
+    fan_overlap,
+    fan_points,
     friend_circles,
     interaction_rankings,
     live_aggregate,
+    points_oshi,
     same_owner_accounts,
     member_danmaku_visits,
     month_windows,
@@ -644,3 +647,31 @@ def test_accounts_that_rename_on_the_same_days_are_not_each_others_buddies():
     assert results["471058"]["buddies"] == [{"name": "RRran", "shared": ["杨晔", "王睿琦"]}]
     assert results["fan"]["buddies"] == [{"name": "Eva【晴💙雨】", "shared": ["杨晔", "王睿琦"]},
                                          {"name": "Eva【曉💙雨】", "shared": ["杨晔", "王睿琦"]}]
+
+
+def test_fan_points_add_live_and_room_election_gifts_by_account():
+    lives = [["L1", 1_780_000_000_000, "", 0, 0]]
+    aggregates = {"L1": {"gift_senders": Counter({("金闪闪", "1分"): 3, ("金闪闪", "鸡腿"): 5, ("SNH48-杨晔", "1分"): 1,
+                                                   ("路人", "1分"): 2})}}
+    room_gifts = {"2026-03": {"171376949": ["金闪闪", {"星光": 4, "鸡腿": 1}], "407126": ["SNH48-杨晔", {"1分": 9}]}}
+    points = fan_points(lives, aggregates, {"金闪闪": "171376949", "SNH48-杨晔": "407126"}, room_gifts,
+                        {"1分": 1.0, "星光": 0.1})
+    assert points == {"171376949": {2026: 3.4}}
+
+
+def test_points_oshi_needs_a_point_and_a_share_of_her_points():
+    points_by_member = {
+        "m1": {"a": {2026: 95.0}, "b": {2026: 0.5}, "c": {2026: 10.0}},
+        "m2": {"a": {2026: 4.0}, "c": {2026: 10.0}},
+        "m3": {"a": {2025: 50.0}},
+    }
+    assert points_oshi(points_by_member, (2026,)) == {"a": {"m1"}, "c": {"m1", "m2"}}
+
+
+def test_fan_overlap_counts_one_owner_once():
+    oshi = {"a": {"m1", "m2"}, "b": {"m1"}, "c": {"m1", "m2", "m3"}, "c2": {"m1", "m2", "m3"}, "d": {"m2"}}
+    names = {"m1": "杨晔", "m2": "闫娜", "m3": "林佳怡"}
+    overlap = fan_overlap(oshi, names, {"c": {"c2"}, "c2": {"c"}})
+    assert overlap["m1"] == {"fans": 3, "only_her": 1,
+                             "shared": [{"name": "闫娜", "fans": 2}, {"name": "林佳怡", "fans": 1}]}
+    assert overlap["m2"]["fans"] == 3 and overlap["m2"]["only_her"] == 1

@@ -1210,6 +1210,25 @@
         return yy;
       });
     }
+    const overlap = report.fan_overlap || {};
+    const overlapParts = [["activity", "按发言"], ["points", "按总选积分"]].filter(([key]) => overlap[key] && overlap[key].fans);
+    if (overlapParts.length) {
+      section(false, (q, sy, label) => {
+        const main = overlap[overlapParts[0][0]];
+        let yy = chapter(q, sy, false, label, "FAN OVERLAP", `${name}的粉丝还推谁？`,
+          `${Math.round(100 * main.only_her / main.fans)}%的粉丝只推${name}`,
+          `按账号算，改过名的算一个人。按发言：在一位成员的5场以上直播发了30句以上弹幕，或在她房间留言30条以上，并且占TA所有发言的5%以上，算推她。`
+            + `按总选积分：给她送了1分以上，并且占TA全部积分的5%以上。直播间的积分只算${report.year}年5月以后的，之前的回放不记录礼物。`
+            + `下面是她的粉丝里，同时也推这些成员的比例。`);
+        for (const [key, title] of overlapParts) {
+          const part = overlap[key];
+          yy = rankBars(q, yy + 24, `${title}：${fmt(part.fans)}位粉丝，${Math.round(100 * part.only_her / part.fans)}%只推她`,
+            part.shared.map((member) => ({ label: member.name, value: member.fans,
+                                           caption: `${Math.round(100 * member.fans / part.fans)}% · ${fmt(member.fans)}人` })), false);
+        }
+        return yy;
+      });
+    }
     if (report.partners.length) {
       section(true, (q, sy, label) => {
         const yy = chapter(q, sy, true, label, "PARTNERS", `和${name}互动最多的成员`, "", "");
