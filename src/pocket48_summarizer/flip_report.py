@@ -539,8 +539,9 @@ class YearStory(BaseModel):
 
 
 class MemberFlipSummary(BaseModel):
-    wrote_title: str = Field(description="一句话概括你都写给她什么、这些年有什么变化，不超过22个字，"
-                                         "比如“从聊她的舞台，到聊你自己的生活。”")
+    wrote_title: str = Field(description="一句话概括你都写给她什么、这些年有什么变化，10到22个字，"
+                                         "要写出具体内容，比如“从聊她的舞台，到聊你自己的生活。”；"
+                                         "不要写“翻牌年报”这类标题")
     wrote_detail: str = Field(description="具体说明你都写给她什么，不超过80个字")
     topics: list[str] = Field(description="你最常写给她的3到5个话题，每个不超过8个字")
     habits: list[Habit] = Field(description="她回信的3个小习惯")
