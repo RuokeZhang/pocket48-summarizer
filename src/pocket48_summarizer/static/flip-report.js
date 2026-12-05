@@ -732,10 +732,10 @@
       y = para(p, story.summary, PAD + 24, y + 52, CW - 24, 24, C.ink, 36);
       if (story.quote) {
         const lines = wrap(p, `“${story.quote}”`, CW - 72, 24);
-        const height = 20 + lines.length * 36 + 8 + 36 + 16;
+        const height = 20 + lines.length * 36 + 4 + 36 + 4;
         frame(p, PAD + 28, y + 16, CW - 32, height, C.paper, C.ink);
         drawLines(p, lines, PAD + 48, y + 36, 24, C.ink, 36);
-        text(p, `—— ${report.member_name} · ${story.quote_date}`, W - PAD - 24, y + 36 + lines.length * 36 + 8, 24, C.inkMuted, "right");
+        text(p, `—— ${report.member_name} · ${story.quote_date}`, W - PAD - 24, y + 36 + lines.length * 36 + 4, 24, C.inkMuted, "right");
         y += 16 + height + 4;
       }
       rect(p, PAD, top - 4, 8, y - top + 8, color);

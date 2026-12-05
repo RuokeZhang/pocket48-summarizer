@@ -521,7 +521,8 @@ class FlipSummary(BaseModel):
 
 SUMMARY_PROMPT = """你在给一位偶像团体的粉丝写翻牌年报。翻牌是粉丝付费提问、成员用文字、语音或视频回答。
 输入是这位粉丝全部已被回答的翻牌，每条有 id、成员、粉丝的提问和成员的回答（语音和视频已转成文字，可能有错字）。
-按要求输出 JSON。quotes 必须是成员回答里一字不差的原文片段，不能改写、不能拼接；不要编造输入里没有的内容；称呼粉丝用“你”。"""
+按要求输出 JSON。quotes 必须是成员回答里一字不差的原文片段，不能改写、不能拼接；不要编造输入里没有的内容；称呼粉丝用“你”。
+张数、次数这些数字由程序统计，你写的文字里不要出现任何数量或次数，只写聊了什么、她们怎么回的。"""
 
 
 class Habit(BaseModel):
@@ -531,8 +532,8 @@ class Habit(BaseModel):
 
 class YearStory(BaseModel):
     year: int = Field(description="哪一年，和输入里 date 的年份一致")
-    title: str = Field(description="这一年的小标题，不超过6个字，比如“初次见面”")
-    summary: str = Field(description="这一年你们在翻牌里聊了什么，不超过70个字")
+    title: str = Field(description="这一年的小标题，2到6个字，概括这一年的内容，比如“初次见面”“各自努力”；不要写年份")
+    summary: str = Field(description="这一年你们在翻牌里具体聊了什么，不超过70个字；不要写年份、翻牌次数或任何数字")
     question_id: str = Field(description="这一年最动人的一句原话来自哪一条翻牌，填输入里的 id")
     quote: str = Field(description="她回答里的原话，一字不改，8到40个字")
 
@@ -548,7 +549,8 @@ class MemberFlipSummary(BaseModel):
 
 MEMBER_SUMMARY_PROMPT = """你在给一位偶像团体的粉丝写和某一位成员的翻牌年报。翻牌是粉丝付费提问、成员用文字、语音或视频回答。
 输入是这位粉丝写给她、已被回答的全部翻牌，每条有 id、日期、粉丝的提问和她的回答（语音和视频已转成文字，可能有错字）。
-按要求输出 JSON。quote 必须是她回答里一字不差的原文片段，不能改写、不能拼接；不要编造输入里没有的内容；称呼粉丝用“你”，称呼成员用“她”。"""
+按要求输出 JSON。quote 必须是她回答里一字不差的原文片段，不能改写、不能拼接；不要编造输入里没有的内容；称呼粉丝用“你”，称呼成员用“她”。
+张数、次数、年份这些数字由程序统计，你写的文字里不要出现任何数量或次数，只写聊了什么、她怎么回的。"""
 
 def one_per_network() -> AppError:
     return AppError("flip_one_per_network",
