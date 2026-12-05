@@ -285,6 +285,23 @@ class Settings(BaseSettings):
     annual_report_retention_days: int = Field(default=7, ge=1, le=90)
     annual_report_danmaku_concurrency: int = Field(default=2, ge=1, le=8)
 
+    # Flip-card (翻牌) reports: fans log in to Pocket48 by SMS; answers are transcribed
+    # and summarized with the OpenAI API.
+    flip_report_enabled: bool = True
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    flip_report_llm_model: str = "gpt-6.2-sol"
+    flip_report_transcribe_model: str = "gpt-transcribe"
+    flip_report_queue_limit: int = Field(default=20, ge=1, le=500)
+    flip_report_hourly_limit: int = Field(default=3, ge=1, le=100)
+    flip_report_daily_limit: int = Field(default=200, ge=1, le=10_000)
+    flip_report_sms_hourly_limit: int = Field(default=5, ge=1, le=100)
+    flip_report_sms_per_mobile_hourly_limit: int = Field(default=3, ge=1, le=20)
+    flip_report_cache_hours: int = Field(default=24, ge=1, le=720)
+    flip_report_max_transcriptions: int = Field(default=400, ge=1, le=5000)
+    # More flips than this need an admin, who generates without the limits.
+    flip_report_max_flips: int = Field(default=200, ge=1, le=5000)
+
     @model_validator(mode="after")
     def validate_bind_address(self) -> "Settings":
         if not VOICE_MONITOR_ID_RE.fullmatch(

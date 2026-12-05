@@ -14,6 +14,7 @@ from .clients.oss_store import OSSStore
 from .clients.seedream import SeedreamClient
 from .config import Settings
 from .annual_report import AnnualReportRepository
+from .flip_report import FlipLoginService, FlipReportRepository
 from .auth import AuthRepository, AuthService
 from .db import Database
 from .errors import AppError
@@ -87,6 +88,8 @@ def create_app(
             await services.worker.start()
         if services.annual_report_worker:
             await services.annual_report_worker.start()
+        if services.flip_report_worker:
+            await services.flip_report_worker.start()
         yield
         await services.close()
 
@@ -107,6 +110,8 @@ def create_app(
     app.state.auth = services.auth
     app.state.room_voice_admin = RoomVoiceAdminService(settings)
     app.state.annual_reports = AnnualReportRepository(database, settings)
+    app.state.flip_reports = FlipReportRepository(database, settings)
+    app.state.flip_login = FlipLoginService(settings, app.state.flip_reports)
     app.state.templates = Jinja2Templates(directory=f"{package_dir}/templates")
     app.mount(
         "/static",
@@ -136,7 +141,8 @@ def create_app(
             status = 429
         if exc.code == "room_voice_sms_cooldown":
             status = 429
-        if exc.code in {"report_rate_limited", "report_queue_full"}:
+        if exc.code in {"report_rate_limited", "report_queue_full", "flip_sms_cooldown", "flip_sms_rate_limited",
+                        "flip_one_per_network"}:
             status = 429
         if exc.code == "report_not_found":
             status = 404

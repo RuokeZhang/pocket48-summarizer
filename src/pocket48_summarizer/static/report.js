@@ -1270,9 +1270,14 @@
     image.src = src;
   });
 
+  // Other poster kinds (the flip report) register here from their own script.
+  const extraLayouts = {};
+  const registerLayout = (kind, layout) => { extraLayouts[kind] = layout; };
+
   const renderPoster = async (canvas, report, options = {}) => {
     await loadFont();
-    const images = {
+    const extra = extraLayouts[report.kind];
+    const images = extra ? await extra.images(report, loadImage) : {
       fan: await loadImage(report.fan_avatar), member: await loadImage(report.member_avatar),
       // Partner avatars are the shared thumbnails, not copies inside every report: embedding
       // them tripled the report's size and the server's uplink is small.
@@ -1281,7 +1286,7 @@
     };
     const interactive = Boolean(options.interactive);
     const measureCanvas = document.createElement("canvas");
-    const draw = report.kind === "member" ? memberLayout : layout;
+    const draw = extra ? extra.draw : report.kind === "member" ? memberLayout : layout;
     const height = Math.ceil(draw({ ctx: measureCanvas.getContext("2d"), draw: false, images, interactive }, report));
     const scale = Math.min(SCALE, Math.sqrt(MAX_CANVAS_AREA / (W * height)), MAX_CANVAS_SIDE / height);
     canvas.width = Math.floor(W * scale);
@@ -1322,7 +1327,8 @@
   const downloadPoster = async (report) => {
     const exportCanvas = document.createElement("canvas");
     await renderPoster(exportCanvas, report);
-    const fileName = report.kind === "member"
+    const fileName = extraLayouts[report.kind] ? extraLayouts[report.kind].fileName(report)
+      : report.kind === "member"
       ? `口袋48成员年报-${report.member_name}-${report.year}.png`
       : `口袋48年度报告-${report.display_name || "我"}-${report.member_name}.png`;
     const agent = navigator.userAgent || "";
@@ -1644,11 +1650,14 @@
   }
 
   const initialJob = new URLSearchParams(window.location.search).get("job");
-  if (initialJob && /^[0-9a-f]{32}$/.test(initialJob)) {
+  if (statusBox && initialJob && /^[0-9a-f]{32}$/.test(initialJob)) {
     if (submit) submit.disabled = true;
     showStatus("正在读取报告……");
     poll(initialJob);
   }
 
-  window.P48Report = { renderPoster, downloadPoster };
+  window.P48Report = {
+    renderPoster, downloadPoster, registerLayout,
+    kit: { W, PAD, CW, measure, rect, text, wrap, para, frame, background, divider, fmt, seeded }
+  };
 })();

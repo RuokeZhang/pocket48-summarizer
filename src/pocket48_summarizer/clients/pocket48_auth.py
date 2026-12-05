@@ -123,6 +123,7 @@ class LoginContent(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     token: SecretStr
+    user_info: dict[str, Any] | None = Field(default=None, alias="userInfo")
 
 
 class LoginEnvelope(BaseModel):
@@ -181,6 +182,14 @@ class Pocket48AuthClient:
     async def login_by_code(
         self, *, mobile: str, code: str, area: str = "86"
     ) -> Pocket48VoiceCredentials:
+        credentials, _ = await self.login_with_profile(mobile=mobile, code=code, area=area)
+        return credentials
+
+    async def login_with_profile(
+        self, *, mobile: str, code: str, area: str = "86"
+    ) -> tuple[Pocket48VoiceCredentials, dict[str, Any]]:
+        """Log in and also return the account's public profile (nickname, avatar) when the
+        login response carries one."""
         response = await self._post(
             SMS_LOGIN_PATH,
             {"mobile": mobile, "code": code, "area": area},
@@ -200,7 +209,7 @@ class Pocket48AuthClient:
             raise self._response_error(
                 response, envelope.status, "短信登录"
             )
-        return Pocket48VoiceCredentials(
+        credentials = Pocket48VoiceCredentials(
             token=envelope.content.token,
             app_info=SecretStr(
                 json.dumps(
@@ -211,7 +220,9 @@ class Pocket48AuthClient:
             ),
             user_agent=self.identity.user_agent,
             pa=self.pa,
+            pa_provider=self.pa_provider,
         )
+        return credentials, dict(envelope.content.user_info or {})
 
     async def _post(
         self, path: str, payload: dict[str, str]

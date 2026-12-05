@@ -3435,3 +3435,19 @@ code { color: #d4c8ff; }
   .circle-picker-wrap { display: none; }
   body.circle-picker-open .circle-picker-wrap { display: block; position: fixed; top: 52px; bottom: 8px; left: 8px; z-index: 42; width: min(460px, 62vw); margin: 0; padding: 10px 12px; overflow-y: auto; background: rgba(21, 24, 33, 0.97); border: 1px solid #2b303d; border-radius: 12px; }
 }
+.report-flip .primary-button { display: inline-block; margin-top: 6px; text-decoration: none; }
+.flip-warning { padding: 16px 20px; margin: 18px 0 0; border: 1px solid #6b4a2e; border-radius: 16px; background: rgba(255, 180, 90, .08); color: #f3dcc4; }
+.flip-warning ul { margin: 8px 0 0; padding-left: 20px; }
+.flip-warning li { margin: 4px 0; }
+.flip-warning b { color: #ffcf6b; }
+.flip-phone { display: flex; gap: 8px; }
+.flip-phone select { width: auto; flex: none; }
+.flip-phone input { flex: 1; min-width: 0; }
+.flip-phone button { flex: none; white-space: nowrap; }
+.flip-challenge { padding: 12px 14px; margin: 6px 0; border: 1px dashed #3a4050; border-radius: 12px; }
+.flip-challenge p { margin: 0 0 8px; }
+.flip-challenge-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.flip-form button:disabled { opacity: .55; cursor: not-allowed; }
+.flip-member-picker { display: grid; gap: 6px; margin-bottom: 6px; }
+.flip-member-picker[hidden] { display: none; }
+.flip-sample + .flip-sample { margin-top: -6px; }

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .annual_report import AnnualReportRepository, AnnualReportWorker
+from .flip_report import FlipReportRepository, FlipReportWorker
 from .auth import AuthService
 from .clients.dashscope import DashScopeClient
 from .clients.llm import OpenAICompatibleClient
@@ -48,12 +49,15 @@ class ApplicationServices:
     member_catalog: MemberCatalogService | None = None
     vocabulary: VocabularyManager | None = None
     annual_report_worker: AnnualReportWorker | None = None
+    flip_report_worker: FlipReportWorker | None = None
 
     async def close(self) -> None:
         if self.worker:
             await self.worker.stop()
         if self.annual_report_worker:
             await self.annual_report_worker.stop()
+        if self.flip_report_worker:
+            await self.flip_report_worker.stop()
         if self.clipper:
             await self.clipper.close()
         if self.ai_covers:
@@ -164,6 +168,11 @@ def build_services(
                 Msg48Client(settings),
             )
             if settings.annual_report_enabled
+            else None
+        ),
+        flip_report_worker=(
+            FlipReportWorker(settings, FlipReportRepository(repository.database, settings), Msg48Client(settings))
+            if settings.flip_report_enabled and settings.openai_api_key is not None
             else None
         ),
     )

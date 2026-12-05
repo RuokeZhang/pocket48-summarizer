@@ -2675,6 +2675,105 @@ async def create_annual_report(
     return JSONResponse(public_report_payload(job), status_code=202)
 
 
+class FlipSmsRequest(BaseModel):
+    area: str = Field(default="86", max_length=6)
+    mobile: str = Field(min_length=5, max_length=20)
+    attempt_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    challenge_answer: str | None = Field(default=None, max_length=200)
+
+
+class FlipLoginRequest(BaseModel):
+    area: str = Field(default="86", max_length=6)
+    mobile: str = Field(min_length=5, max_length=20)
+    attempt_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    code: str = Field(min_length=4, max_length=8)
+    # Empty for the report over all members.
+    member_pocket_id: str | None = Field(default=None, pattern=r"^[0-9]{1,12}$")
+
+
+def flip_admin(request: Request) -> bool:
+    """Admins skip the per-network limits; they post with the CSRF token like other admin actions."""
+    context = optional_auth(request)
+    if context is None or not context.user.is_admin:
+        return False
+    request.app.state.auth.require_csrf(request, context)
+    return True
+
+
+def flip_reports_open(settings) -> bool:
+    return settings.flip_report_enabled and settings.openai_api_key is not None
+
+
+def public_flip_payload(job) -> dict:
+    return {
+        "id": job.id,
+        "status": job.status,
+        "progress": job.progress_text,
+        "queue_position": job.queue_position,
+        "error": {"code": job.error_code, "message": job.error_message} if job.status == "failed" else None,
+        "result": job.result if job.status == "completed" else None,
+    }
+
+
+@router.get("/report/flips", response_class=HTMLResponse)
+async def flip_report_page(request: Request) -> Response:
+    context = optional_auth(request)
+    shared_job = request.query_params.get("job", "")
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="report.html",
+        context={
+            "current_user": context.user if context else None,
+            "csrf_token": context.csrf_token if context else "",
+            "report_tab": "flips",
+            "flip_share_job_id": shared_job if re.fullmatch(r"[0-9a-f]{32}", shared_job) else "",
+            "flips_open": flip_reports_open(request.app.state.settings),
+            "members": request.app.state.annual_reports.list_members(),
+            "flip_max": request.app.state.settings.flip_report_max_flips,
+        },
+    )
+
+
+@router.post("/api/flip-reports/sms")
+async def send_flip_sms(request: Request, payload: FlipSmsRequest) -> dict:
+    if not flip_reports_open(request.app.state.settings):
+        raise AppError("worker_unavailable", "翻牌年报暂未开放", True)
+    return await request.app.state.flip_login.send_sms(
+        requester=request.client.host if request.client else "unknown",
+        area=payload.area, mobile=payload.mobile, attempt_id=payload.attempt_id,
+        challenge_answer=payload.challenge_answer, unlimited=flip_admin(request),
+    )
+
+
+@router.post("/api/flip-reports")
+async def create_flip_report(request: Request, payload: FlipLoginRequest) -> Response:
+    if not flip_reports_open(request.app.state.settings):
+        raise AppError("worker_unavailable", "翻牌年报暂未开放", True)
+    member = None
+    if payload.member_pocket_id:
+        found = request.app.state.annual_reports.get_member(payload.member_pocket_id)
+        if found is None:
+            raise AppError("report_member_not_found", "找不到这位成员，请重新选择", False)
+        member = {"id": found.pocket_id, "name": found.name}
+    job = await request.app.state.flip_login.login(
+        requester=request.client.host if request.client else "unknown",
+        area=payload.area, mobile=payload.mobile, attempt_id=payload.attempt_id, code=payload.code,
+        member=member, unlimited=flip_admin(request),
+    )
+    worker = request.app.state.services.flip_report_worker
+    if worker:
+        worker.notify()
+    return JSONResponse(public_flip_payload(job), status_code=202)
+
+
+@router.get("/api/flip-reports/{job_id}")
+async def flip_report_status(request: Request, job_id: str) -> dict:
+    job = request.app.state.flip_reports.get(job_id) if re.fullmatch(r"[0-9a-f]{32}", job_id) else None
+    if job is None or (job.status == "completed" and job.result is None):
+        raise AppError("report_not_found", "报告不存在或已过期", False)
+    return public_flip_payload(job)
+
+
 @router.get("/api/reports/{job_id}")
 async def annual_report_status(request: Request, job_id: str) -> dict:
     job = (

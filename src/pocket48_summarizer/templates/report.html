@@ -1,15 +1,17 @@
 {% extends "base.html" %}
 {% block title %}年度报告 · 口袋48直播总结{% endblock %}
 {% block head_scripts %}
-  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261204-1"></script>
+  <script defer src="{{ url_for('static', path='/report.js') }}?v=20261204-2"></script>
   {% if report_tab == "circles" %}<script defer src="{{ url_for('static', path='/friend-circles.js') }}?v=20261203-3"></script>{% endif %}
+  {% if report_tab == "flips" %}<script defer src="{{ url_for('static', path='/flip-report.js') }}?v=20261204-1"></script>{% endif %}
 {% endblock %}
 {% block content %}
 <section class="report-page">
-{% if not share_job_id %}
+{% if not share_job_id and not flip_share_job_id %}
   <nav class="report-tabs" aria-label="年度报告">
     <a href="/report/member"{% if report_tab == "member" %} class="is-active" aria-current="page"{% endif %}>成员版</a>
     <a href="/report"{% if report_tab == "fan" %} class="is-active" aria-current="page"{% endif %}>粉丝版</a>
+    <a href="/report/flips"{% if report_tab == "flips" %} class="is-active" aria-current="page"{% endif %}>翻牌版</a>
     <a href="/report/circles"{% if report_tab == "circles" %} class="is-active" aria-current="page"{% endif %}>好友圈</a>
     <a href="/report/election"{% if report_tab == "election" %} class="is-active" aria-current="page"{% endif %}>总选分析</a>
     <a href="/report/interactions"{% if report_tab == "interactions" %} class="is-active" aria-current="page"{% endif %}>互动排行</a>
@@ -38,6 +40,109 @@
   <div id="report-output" class="report-output report-share" hidden>
     <div id="report-poster-wrap" class="report-poster-wrap">
       <canvas id="report-canvas" class="report-canvas"></canvas>
+    </div>
+  </div>
+{% elif report_tab == "flips" and flip_share_job_id %}
+  <div id="flip-page" data-job-id="{{ flip_share_job_id }}" data-share="true">
+    <div id="flip-status" class="report-status" role="status">正在读取报告……</div>
+    <div id="flip-output" class="report-output report-share" hidden>
+      <div id="flip-poster-wrap" class="report-poster-wrap">
+        <canvas id="flip-canvas" class="report-canvas"></canvas>
+      </div>
+    </div>
+  </div>
+{% elif report_tab == "flips" %}
+  <div id="flip-page">
+    <div class="report-intro">
+      <h1>翻牌年报</h1>
+      <p>用短信验证码登录口袋48，读取你的翻牌。可以做和全部成员的，也可以只做和某一位成员的。语音和视频回答会先转成文字，再由大模型写总结、挑出她对你说过的话；张数、鸡腿、等了多久这些数字都按固定规则计算。最后生成一张像素风长海报。</p>
+    </div>
+
+    <details class="report-sample flip-sample" data-sample-url="{{ url_for('static', path='/flip-sample.json') }}?v=20261204-1">
+      <summary>示例：和全部成员的翻牌</summary>
+      <p class="report-hint">示例来自站长“花果山大当家RUOKE”的翻牌记录。</p>
+      <canvas class="report-canvas"></canvas>
+    </details>
+    <details class="report-sample flip-sample" data-sample-url="{{ url_for('static', path='/flip-member-sample.json') }}?v=20261204-1">
+      <summary>示例：和某一位成员的翻牌</summary>
+      <p class="report-hint">示例来自站长“花果山大当家RUOKE”写给杨晔的翻牌。</p>
+      <canvas class="report-canvas"></canvas>
+    </details>
+
+    <div id="flip-history" class="report-history" hidden>
+      <h2>我最近生成的翻牌年报</h2>
+      <ul id="flip-history-list"></ul>
+    </div>
+
+    {% if not flips_open %}
+      <p class="report-notice">翻牌年报暂未开放。</p>
+    {% else %}
+      <div class="flip-warning">
+        <strong>登录前请先看一下</strong>
+        <ul>
+          <li>在这里登录后，<b>你手机上的口袋48会被挤下线</b>，需要在手机上重新登录一次。</li>
+          <li>只读取一次你的翻牌记录。登录凭证用完立刻丢掉，不保存；手机号也不保存，只留一段无法还原的指纹用来防刷短信。</li>
+          <li>海报会包含你的私密和匿名翻牌。结果保留 7 天，只有拿到链接的人能看到，分享前请确认。</li>
+          <li>每个网络只能生成一份：和全部成员的，或者和某一位成员的，二选一。</li>
+          <li>自助生成最多支持 {{ flip_max }} 条翻牌（只做一位成员时，只算写给她的），超过的话请联系管理员帮你生成。</li>
+        </ul>
+      </div>
+      <form id="flip-form" class="report-form flip-form" novalidate>
+        <fieldset class="report-scope">
+          <legend>做哪一种（每个网络只能做一份）</legend>
+          <label><input type="radio" name="flip-version" value="member" checked> 和某一位成员</label>
+          <label><input type="radio" name="flip-version" value="all"> 和全部成员</label>
+        </fieldset>
+        <div id="flip-member-picker" class="flip-member-picker">
+          <label for="flip-member-search">哪一位成员</label>
+          <input id="flip-member-search" type="search" autocomplete="off" maxlength="40"
+            placeholder="搜索名字、拼音、昵称或队伍，比如 yangye、二毛">
+          <select id="flip-member">
+            <option value="" selected disabled hidden>先搜索并选择成员</option>
+            {% for member in members %}
+              <option value="{{ member.pocket_id }}" data-search="{{ member.search_text }}">
+                {{ member.name }} · {{ member.group_name }} {{ member.team_name }}{% if not member.in_group %}（已离团）{% endif %}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        <label for="flip-mobile">口袋48 登录手机号</label>
+        <div class="flip-phone">
+          <select id="flip-area" aria-label="国家或地区区号">
+            <option value="86" selected>+86</option>
+            <option value="852">+852</option>
+            <option value="853">+853</option>
+            <option value="886">+886</option>
+            <option value="1">+1</option>
+            <option value="81">+81</option>
+            <option value="82">+82</option>
+            <option value="65">+65</option>
+            <option value="60">+60</option>
+            <option value="44">+44</option>
+            <option value="61">+61</option>
+          </select>
+          <input id="flip-mobile" inputmode="numeric" autocomplete="tel-national" maxlength="15" required>
+          <button id="flip-send" class="secondary-button" type="button">发送验证码</button>
+        </div>
+        <div id="flip-challenge" class="flip-challenge" hidden>
+          <p id="flip-challenge-question"></p>
+          <div id="flip-challenge-options" class="flip-challenge-options"></div>
+          <p class="report-hint">口袋48要求先回答这道题，选好后会自动重新发送验证码。</p>
+        </div>
+        <label for="flip-code">短信验证码</label>
+        <input id="flip-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" disabled>
+        <button id="flip-submit" class="primary-button" type="submit" disabled>登录并生成</button>
+        <p class="report-hint">生成要几分钟：先转写语音，再写总结。可以关掉页面，7 天内打开专属链接就能看到结果。</p>
+      </form>
+    {% endif %}
+
+    <div id="flip-status" class="report-status" role="status" hidden></div>
+    <div id="flip-output" class="report-output" hidden>
+      <div class="report-actions">
+        <button id="flip-download" class="primary-button" type="button">下载 PNG</button>
+        <button id="flip-copy-link" class="secondary-button" type="button">复制分享链接</button>
+      </div>
+      <canvas id="flip-canvas" class="report-canvas"></canvas>
     </div>
   </div>
 {% elif report_tab == "member" %}
@@ -312,9 +417,9 @@
   </div>
 
   <section class="report-flip">
-    <h2 data-i18n="reportFlipTitle">翻牌海报</h2>
-    <p data-i18n="reportFlipBody">翻牌需要登录口袋48账号才能读取，内容分析还要用到语音转写和模型，所以暂不开放自助生成。想做一张自己的翻牌海报，请联系管理员。下面是一张示例。</p>
-    <img class="report-flip-sample" src="{{ url_for('static', path='/report-flip-sample.webp') }}" alt="翻牌海报示例" loading="lazy">
+    <h2 data-i18n="reportFlipTitle">翻牌年报</h2>
+    <p data-i18n="reportFlipBody">想看看这些年你翻了谁、她们都回了你什么？用短信验证码登录口袋48，就能生成一张自己的翻牌年报。</p>
+    <a class="primary-button" href="/report/flips" data-i18n="reportFlipLink">去生成翻牌年报 ›</a>
   </section>
 {% endif %}
 </section>
