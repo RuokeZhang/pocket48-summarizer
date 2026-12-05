@@ -446,6 +446,9 @@ class FlipLoginService:
         auth = self._auth_client(attempt["identity_json"])
         try:
             result = await auth.send_sms(mobile=mobile, area=area, challenge_answer=answer)
+        except AppError as exc:
+            logging.getLogger(__name__).warning("Flip SMS failed: %s %s", exc.code, exc.message)
+            raise
         finally:
             await auth.close()
         challenge = {"question": result.challenge.question, "options": list(result.challenge.options)} \
@@ -464,8 +467,12 @@ class FlipLoginService:
         auth = self._auth_client(attempt["identity_json"])
         http = self.client or httpx.AsyncClient(timeout=self.settings.request_timeout_seconds, follow_redirects=False)
         try:
-            credentials, profile = await auth.login_with_profile(mobile=mobile, code=code, area=area)
-            flips = await fetch_flips(self.settings, credentials, http)
+            try:
+                credentials, profile = await auth.login_with_profile(mobile=mobile, code=code, area=area)
+                flips = await fetch_flips(self.settings, credentials, http)
+            except AppError as exc:
+                logging.getLogger(__name__).warning("Flip login failed: %s %s", exc.code, exc.message)
+                raise
         finally:
             await auth.close()
             if self.client is None:

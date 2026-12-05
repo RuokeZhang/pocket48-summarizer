@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import time
@@ -22,10 +23,14 @@ from ..errors import ConfigurationError, ExternalServiceError
 from ..security import POCKET_API_HOSTS, validate_https_url
 from .pocket48_voice import Pocket48VoiceCredentials
 
-SMS_SEND_PATH = "/user/api/v1/sms/send2"
-SMS_LOGIN_PATH = "/user/api/v1/login/app/mobile/code"
+# Pocket48 retired the v1 SMS login in late 2026 (it answers "请升级到最新版本"); these
+# and the Android client profile below follow yk1z/yaya_msg, a maintained client.
+SMS_SEND_PATH = "/user/api/v2/sms/send_sms"
+SMS_LOGIN_PATH = "/user/api/v2/login/app/app_login"
+APP_VERSION = "7.1.45"
+APP_BUILD = "26102701"
 DEFAULT_USER_AGENT = (
-    "PocketFans201807/7.0.41 (iPhone; iOS 16.3.1; Scale/2.00)"
+    f"PocketFans201807/{APP_VERSION}_{APP_BUILD} (SM-G9730:Android 12;Samsung V417IR release-keys)"
 )
 PA_REFERENCE_URL = (
     "https://raw.githubusercontent.com/sjsj1849/pocket48-bot/"
@@ -44,16 +49,20 @@ class Pocket48DeviceIdentity:
 
     @classmethod
     def create(cls) -> Pocket48DeviceIdentity:
+        device_id = uuid.uuid4().hex[:16]
         return cls(
             app_info={
-                "vendor": "apple",
-                "deviceId": str(uuid.uuid4()).upper(),
-                "appVersion": "7.0.41",
-                "appBuild": "24011601",
-                "osVersion": "16.3.1",
-                "osType": "ios",
-                "deviceName": "iPhone XR",
-                "os": "ios",
+                "IMEI": device_id,
+                "deviceId": device_id,
+                "appName": "pocket48",
+                "appVersion": APP_VERSION,
+                "appBuild": APP_BUILD,
+                "deviceName": "SM-G9730",
+                "osType": "android",
+                "osVersion": "12",
+                "phoneName": "SM-G9730",
+                "phoneSystemVersion": "12",
+                "vendor": "Samsung",
             }
         )
 
@@ -165,9 +174,11 @@ class Pocket48AuthClient:
         area: str = "86",
         challenge_answer: str | None = None,
     ) -> SmsSendResult:
-        payload = {"mobile": mobile, "area": area}
-        if challenge_answer:
-            payload["answer"] = challenge_answer
+        payload: dict[str, Any] = (
+            {"mobile": mobile, "area": area, "answer": challenge_answer}
+            if challenge_answer
+            else {"mobile": mobile, "area": area, "businessCode": 1, "intelligenceToken": ""}
+        )
         response = await self._post(SMS_SEND_PATH, payload)
         body = self._json_object(response)
         status = self._status(body)
@@ -177,7 +188,7 @@ class Pocket48AuthClient:
             return SmsSendResult(
                 sent=False, challenge=self._parse_challenge(body)
             )
-        raise self._response_error(response, status, "发送验证码")
+        raise self._response_error(response, status, "发送验证码", body.get("message"))
 
     async def login_by_code(
         self, *, mobile: str, code: str, area: str = "86"
@@ -192,7 +203,11 @@ class Pocket48AuthClient:
         login response carries one."""
         response = await self._post(
             SMS_LOGIN_PATH,
-            {"mobile": mobile, "code": code, "area": area},
+            {
+                "mobileCodeLogin": {"mobile": mobile, "code": code, "area": area},
+                "loginType": "MOBILE_SMS_CODE",
+                "deviceToken": "",
+            },
         )
         body = self._json_object(response)
         try:
@@ -207,7 +222,7 @@ class Pocket48AuthClient:
             or not envelope.content.token.get_secret_value().strip()
         ):
             raise self._response_error(
-                response, envelope.status, "短信登录"
+                response, envelope.status, "短信登录", body.get("message")
             )
         credentials = Pocket48VoiceCredentials(
             token=envelope.content.token,
@@ -225,7 +240,7 @@ class Pocket48AuthClient:
         return credentials, dict(envelope.content.user_info or {})
 
     async def _post(
-        self, path: str, payload: dict[str, str]
+        self, path: str, payload: dict[str, Any]
     ) -> httpx.Response:
         endpoint = self.settings.pocket_api_base_url.rstrip("/") + path
         validate_https_url(
@@ -327,6 +342,7 @@ class Pocket48AuthClient:
         response: httpx.Response,
         envelope_status: int | None,
         action: str,
+        pocket_message: Any = None,
     ) -> ExternalServiceError:
         if response.status_code in {401, 403}:
             message = f"口袋48拒绝了{action}请求"
@@ -342,6 +358,11 @@ class Pocket48AuthClient:
                 f"口袋48{action}失败（HTTP {response.status_code}，"
                 f"业务状态 {status}）"
             )
+            # Pocket48's own reason ("验证码错误") helps the person retrying; one with digits
+            # could echo a phone number or token back, so those are left out.
+            reason = str(pocket_message or "").strip()[:60]
+            if reason and not re.search(r"\d", reason):
+                message = f"{message}：{reason}"
         retryable = response.status_code == 429 or response.status_code >= 500
         return ExternalServiceError(
             "pocket48_auth_failed", message, retryable

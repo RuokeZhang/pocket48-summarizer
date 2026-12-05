@@ -44,10 +44,12 @@ def test_generates_dynamic_pa_from_deterministic_vector():
 @pytest.mark.asyncio
 async def test_sends_one_sms_without_exposing_mobile(settings):
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path.endswith("/user/api/v1/sms/send2")
+        assert request.url.path.endswith("/user/api/v2/sms/send_sms")
         assert json.loads(request.content) == {
             "mobile": "13800138000",
             "area": "86",
+            "businessCode": 1,
+            "intelligenceToken": "",
         }
         assert "token" not in request.headers
         assert "pa" not in request.headers
@@ -143,9 +145,9 @@ async def test_logs_in_and_keeps_token_secret(settings):
         mobile="13800138000", code="123456"
     )
     assert seen_payload == {
-        "mobile": "13800138000",
-        "code": "123456",
-        "area": "86",
+        "mobileCodeLogin": {"mobile": "13800138000", "code": "123456", "area": "86"},
+        "loginType": "MOBILE_SMS_CODE",
+        "deviceToken": "",
     }
     assert credentials.token.get_secret_value() == "private-token"
     assert "private-token" not in repr(credentials)
@@ -244,3 +246,17 @@ def loadable_credentials():
         app_info=SecretStr('{"deviceId":"TEST-DEVICE"}'),
         user_agent="PocketFans201807/test",
     )
+
+
+@pytest.mark.asyncio
+async def test_failure_keeps_pocket48_reason_without_digits(settings):
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"status": 400, "success": False, "message": "请升级到最新版本"})
+        )
+    )
+    client = Pocket48AuthClient(settings, identity(), client=http)
+    with pytest.raises(AppError) as captured:
+        await client.send_sms(mobile="13800138000")
+    assert "请升级到最新版本" in str(captured.value)
+    await http.aclose()
