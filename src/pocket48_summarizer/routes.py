@@ -32,6 +32,7 @@ from pydantic import (
 from .auth import AuthContext
 from .datetimes import china_datetime, format_china_datetime as format_china_time
 from .errors import AppError
+from .flip_report import flip_reports_configured
 from .media.ai_covers import (
     AI_COVER_PROMPT_MAX_LENGTH,
     DEFAULT_AI_COVER_PROMPT,
@@ -2701,7 +2702,7 @@ def flip_admin(request: Request) -> bool:
 
 
 def flip_reports_open(settings) -> bool:
-    return settings.flip_report_enabled and settings.openai_api_key is not None
+    return flip_reports_configured(settings)
 
 
 def public_flip_payload(job) -> dict:

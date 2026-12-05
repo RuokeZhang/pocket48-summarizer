@@ -286,12 +286,8 @@ class Settings(BaseSettings):
     annual_report_danmaku_concurrency: int = Field(default=2, ge=1, le=8)
 
     # Flip-card (翻牌) reports: fans log in to Pocket48 by SMS; answers are transcribed
-    # and summarized with the OpenAI API.
+    # with DashScope and summarized with the site's model.
     flip_report_enabled: bool = True
-    openai_api_key: SecretStr | None = None
-    openai_base_url: str = "https://api.openai.com/v1"
-    flip_report_llm_model: str = "gpt-6.2-sol"
-    flip_report_transcribe_model: str = "gpt-transcribe"
     flip_report_queue_limit: int = Field(default=20, ge=1, le=500)
     flip_report_hourly_limit: int = Field(default=3, ge=1, le=100)
     flip_report_daily_limit: int = Field(default=200, ge=1, le=10_000)

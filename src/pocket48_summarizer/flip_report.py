@@ -2,8 +2,9 @@
 
 A fan logs in to Pocket48 on the site with an SMS code. The web process uses the
 login once to download the fan's flips and then drops it: the token is never
-stored. A worker transcribes the voice and video answers and asks a model for a
-summary and quotes (both through the OpenAI API), then builds the poster data.
+stored. A worker transcribes the voice and video answers with DashScope and asks the
+site's model (Aliyun Bailian) for a summary and quotes, then builds the poster data.
+OpenAI is not used: it refuses requests from the Hong Kong server.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import io
 import json
 import logging
 import re
@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .annual_report import shrink_avatar
 from .annual_report_stats import china_time
+from .clients.dashscope import DashScopeClient
 from .clients.llm import OpenAICompatibleClient
 from .clients.msg48 import Msg48Client
 from .clients.pocket48_auth import (
@@ -46,11 +47,10 @@ FLIP_LIST_PATH = "/idolanswer/api/idolanswer/v1/user/question/list"
 FLIP_PAGE_SIZE = 20
 MAX_FLIP_PAGES = 250
 MEDIA_BASE_URL = "https://mp4.48.cn"
-MAX_MEDIA_BYTES = 25 * 1024 * 1024
 LOGIN_ATTEMPT_MAX_AGE = timedelta(minutes=10)
 SMS_COOLDOWN = timedelta(seconds=60)
 MAX_CODE_TRIES = 5
-TRANSCRIBE_CONCURRENCY = 4
+DASHSCOPE_BATCH = 100
 FLIP_REPORT_VERSION = 1
 MAX_SUMMARY_FLIPS = 220
 MAX_TEXT_CHARS = 400
@@ -555,6 +555,11 @@ def one_per_network() -> AppError:
                     "每个网络只能生成一份翻牌年报，你已经生成过了，可以在本页“我最近生成的翻牌年报”里找到它。", False)
 
 
+def flip_reports_configured(settings: Settings) -> bool:
+    return bool(settings.flip_report_enabled and settings.dashscope_api_key is not None
+                and settings.llm_api_key is not None and settings.llm_model)
+
+
 def _normalize(text: str) -> str:
     return re.sub(r"[\s，。！？、,.!?~～…\"'“”‘’]+", "", text)
 
@@ -864,10 +869,9 @@ class FlipReportWorker:
         member = payload.get("member")
         year_answered = [flip for flip in flips if flip.status == STATUS_ANSWERED and flip.asked_ms]
         to_transcribe = [flip for flip in year_answered if flip.media_url][: self.settings.flip_report_max_transcriptions]
-        async with httpx.AsyncClient(timeout=180, follow_redirects=False) as http:
-            transcripts, durations = await self._transcribe_all(http, to_transcribe)
-            self._progress = "正在写总结"
-            summary = await self._summarize(year_answered, transcripts, member) if year_answered else None
+        transcripts, durations = await self._transcribe_all(to_transcribe)
+        self._progress = "正在写总结"
+        summary = await self._summarize(year_answered, transcripts, member) if year_answered else None
         self._progress = "正在画海报"
         if member:
             member_avatar = await self._avatar(flips[0].member_avatar) if flips else None
@@ -889,25 +893,40 @@ class FlipReportWorker:
         except (AppError, ValueError, OSError, httpx.HTTPError):
             return None
 
-    async def _transcribe_all(self, http: httpx.AsyncClient,
-                              flips: list[Flip]) -> tuple[dict[str, str], dict[str, float]]:
+    async def _transcribe_all(self, flips: list[Flip]) -> tuple[dict[str, str], dict[str, float]]:
+        """Text and length in seconds of each voice or video answer, by question id."""
         transcripts: dict[str, str] = {}
         durations: dict[str, float] = {}
-        done = 0
-        semaphore = asyncio.Semaphore(TRANSCRIBE_CONCURRENCY)
+        question_ids: dict[str, list[str]] = {}
+        for flip in flips:
+            question_ids.setdefault(flip.media_url, []).append(flip.question_id)
+        urls = list(question_ids)
+        if not urls:
+            return transcripts, durations
+        client = DashScopeClient(self.settings)
+        try:
+            for start in range(0, len(urls), DASHSCOPE_BATCH):
+                batch = urls[start:start + DASHSCOPE_BATCH]
 
-        async def one(flip: Flip) -> None:
-            nonlocal done
-            async with semaphore:
+                async def progress(done: int, start: int = start) -> None:
+                    self._progress = f"正在听她的回答 {start + done}/{len(urls)}"
+
                 try:
-                    transcripts[flip.question_id], durations[flip.question_id] = await transcribe_media(
-                        self.settings, http, flip.media_url)
-                except (ExternalServiceError, httpx.HTTPError, ValueError) as exc:
-                    self.logger.info("Transcription skipped for one answer: %s", getattr(exc, "code", type(exc).__name__))
-                done += 1
-                self._progress = f"正在听她的回答 {done}/{len(flips)}"
-
-        await asyncio.gather(*(one(flip) for flip in flips))
+                    results = await client.file_results(await client.submit_files(batch), on_progress=progress)
+                except AppError as exc:
+                    self.logger.warning("Flip transcription batch failed: %s %s", exc.code, exc.message)
+                    continue
+                for result in results:
+                    text = "".join(str(item.get("text") or "") for item in result.get("transcripts") or []
+                                   if isinstance(item, dict)).strip()
+                    milliseconds = (result.get("properties") or {}).get("original_duration_in_milliseconds")
+                    for question_id in question_ids.get(str(result.get("file_url")), []):
+                        if text:
+                            transcripts[question_id] = text[:2000]
+                        if milliseconds:
+                            durations[question_id] = float(milliseconds) / 1000
+        finally:
+            await client.close()
         return transcripts, durations
 
     async def _summarize(self, flips: list[Flip], transcripts: dict[str, str], member: dict | None = None) -> dict | None:
@@ -920,7 +939,7 @@ class FlipReportWorker:
                              "question": flip.question[:MAX_TEXT_CHARS], "answer": answer[:MAX_TEXT_CHARS]})
         if not rows:
             return None
-        llm = OpenAICompatibleClient(openai_settings(self.settings))
+        llm = OpenAICompatibleClient(self.settings)
         try:
             return await llm.chat_json(system_prompt=MEMBER_SUMMARY_PROMPT if member else SUMMARY_PROMPT,
                                        user_prompt=json.dumps(rows, ensure_ascii=False),
@@ -930,64 +949,3 @@ class FlipReportWorker:
             return None
         finally:
             await llm.close()
-
-
-def openai_settings(settings: Settings) -> Settings:
-    """The site's model settings pointed at the OpenAI API for flip reports."""
-    if settings.openai_api_key is None:
-        raise AppError("flip_unavailable", "翻牌年报暂未开放", True)
-    return settings.model_copy(update={
-        "llm_base_url": settings.openai_base_url,
-        "llm_api_key": settings.openai_api_key,
-        "llm_model": settings.flip_report_llm_model,
-        "llm_token_limit_field": "max_completion_tokens",
-        "llm_response_format": "json_schema",
-        "llm_extra_headers_json": "{}",
-    })
-
-
-async def to_mp3(settings: Settings, media: bytes) -> bytes:
-    """Voice answers are raw AAC, which the transcription API does not take; video answers
-    only need their sound. Both become small mono MP3s."""
-    ffmpeg = settings.ffmpeg_executable()
-    if not ffmpeg:
-        raise ExternalServiceError("flip_ffmpeg_missing", "服务器缺少 ffmpeg", False)
-    process = await asyncio.create_subprocess_exec(
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000",
-        "-b:a", "48k", "-f", "mp3", "pipe:1",
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
-    audio, _ = await process.communicate(media)
-    if process.returncode != 0 or not audio:
-        raise ExternalServiceError("flip_media_unreadable", "无法读取回答的声音", False)
-    return audio
-
-
-async def transcribe_media(settings: Settings, http: httpx.AsyncClient, media_url: str) -> tuple[str, float]:
-    """Download one answer (voice or short video) and transcribe it with the OpenAI API.
-    Returns the text and the answer's length in seconds."""
-    if not is_allowed_media_url(media_url) or settings.openai_api_key is None:
-        raise ExternalServiceError("flip_media_not_allowed", "回答媒体地址不在允许范围内", False)
-    content = bytearray()
-    async with http.stream("GET", media_url) as response:
-        if response.status_code != 200:
-            raise ExternalServiceError("flip_media_download_failed", "下载回答失败", True)
-        async for chunk in response.aiter_bytes():
-            content.extend(chunk)
-            if len(content) > MAX_MEDIA_BYTES:
-                raise ExternalServiceError("flip_media_too_large", "回答文件太大", False)
-    audio = await to_mp3(settings, bytes(content))
-    for attempt in range(3):
-        response = await http.post(
-            settings.openai_base_url.rstrip("/") + "/audio/transcriptions",
-            headers={"Authorization": f"Bearer {settings.openai_api_key.get_secret_value()}"},
-            data={"model": settings.flip_report_transcribe_model, "language": "zh", "response_format": "json"},
-            files={"file": ("answer.mp3", io.BytesIO(audio), "audio/mpeg")},
-        )
-        if response.status_code == 200:
-            # The MP3 is a constant 48 kbit/s, so its size gives the length.
-            return str(response.json().get("text") or "").strip(), len(audio) * 8 / 48000
-        if response.status_code not in {429, 500, 502, 503, 504}:
-            break
-        await asyncio.sleep(5 * (attempt + 1))
-    raise ExternalServiceError("flip_transcribe_failed", "语音转文字失败", True)

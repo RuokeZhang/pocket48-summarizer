@@ -83,6 +83,48 @@ class DashScopeClient:
             )
         return task_id, str(status)
 
+    async def submit_files(self, audio_urls: list[str]) -> str:
+        """One transcription task for several short files (DashScope takes up to 100)."""
+        response = await self._post(
+            self.settings.dashscope_base_url.rstrip("/") + "/api/v1/services/audio/asr/transcription",
+            json={
+                "model": self.settings.dashscope_asr_model,
+                "input": {"file_urls": audio_urls},
+                "parameters": {"channel_id": [0], "language_hints": ["zh"]},
+            },
+        )
+        task_id = response.get("output", {}).get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise ExternalServiceError("dashscope_submit_failed", "DashScope 没有返回任务 ID", True)
+        return task_id
+
+    async def file_results(self, task_id: str, on_progress=None) -> list[dict[str, Any]]:
+        """Wait for a several-file task and return each finished file's transcription,
+        which carries its file_url. Files DashScope could not read are left out."""
+        endpoint = self.settings.dashscope_base_url.rstrip("/") + f"/api/v1/tasks/{task_id}"
+        deadline = time.monotonic() + self.settings.dashscope_timeout_seconds
+        while True:
+            output = (await self._get_task(endpoint)).get("output", {})
+            status = str(output.get("task_status", "UNKNOWN")).upper()
+            metrics = output.get("task_metrics") or {}
+            if on_progress and isinstance(metrics, dict):
+                await on_progress(int(metrics.get("SUCCEEDED") or 0) + int(metrics.get("FAILED") or 0))
+            if status == "SUCCEEDED":
+                finished = []
+                results = output.get("results", [])
+                for result in results if isinstance(results, list) else []:
+                    if isinstance(result, dict) and result.get("subtask_status") == "SUCCEEDED" \
+                            and result.get("transcription_url"):
+                        payload = await self.fetch_result(str(result["transcription_url"]))
+                        finished.append({**payload, "file_url": payload.get("file_url") or result.get("file_url")})
+                return finished
+            if status in {"FAILED", "CANCELED", "UNKNOWN"}:
+                message = output.get("message") or output.get("code") or status
+                raise ExternalServiceError("dashscope_task_failed", f"DashScope 识别任务失败：{message}", False)
+            if time.monotonic() >= deadline:
+                raise ExternalServiceError("dashscope_timeout", "DashScope 识别任务等待超时", True)
+            await asyncio.sleep(self.settings.dashscope_poll_seconds)
+
     @property
     def vocabulary_endpoint(self) -> str:
         return (

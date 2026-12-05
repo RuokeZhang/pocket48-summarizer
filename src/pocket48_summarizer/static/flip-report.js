@@ -510,7 +510,7 @@
       });
     }
     if (!dark) y = divider(p, y, C.paper, C.dark);
-    return footer(p, y, "数据：登录后读取一次的口袋48翻牌记录，时间按北京时间，鸡腿不含退回的翻牌。语音和视频回答由 OpenAI 转成文字，总结和金句由大模型生成，可能有出入；金句都核对过出自回答原文。",
+    return footer(p, y, "数据：登录后读取一次的口袋48翻牌记录，时间按北京时间，鸡腿不含退回的翻牌。语音和视频回答由阿里云语音识别转成文字，总结和金句由大模型生成，可能有出入；金句都核对过出自回答原文。",
       "下一张，还等她回信");
   };
 
@@ -819,7 +819,7 @@
     if (!dark) y = divider(p, y, C.paper, C.dark);
     const headline = t.waiting ? `第${t.asked}封，还在路上` : `第${t.asked + 1}封，等你寄出`;
     const subline = t.waiting && report.waiting_since ? `${report.waiting_since}寄出，等她开口。` : "下一封，想和她说什么？";
-    return footer(p, y, `数据：登录后读取一次的口袋48翻牌记录，只统计写给${report.member_name}的，时间按北京时间。语音时长按回答音频的长度计算。语音和视频回答由 OpenAI 转成文字，话题、习惯和剧情由大模型总结，可能有出入；引用的原话都核对过出自回答原文。`,
+    return footer(p, y, `数据：登录后读取一次的口袋48翻牌记录，只统计写给${report.member_name}的，时间按北京时间。语音时长按回答音频的长度计算。语音和视频回答由阿里云语音识别转成文字，话题、习惯和剧情由大模型总结，可能有出入；引用的原话都核对过出自回答原文。`,
       headline, subline);
   };
 

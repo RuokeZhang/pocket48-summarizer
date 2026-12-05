@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .annual_report import AnnualReportRepository, AnnualReportWorker
-from .flip_report import FlipReportRepository, FlipReportWorker
+from .flip_report import FlipReportRepository, FlipReportWorker, flip_reports_configured
 from .auth import AuthService
 from .clients.dashscope import DashScopeClient
 from .clients.llm import OpenAICompatibleClient
@@ -172,7 +172,7 @@ def build_services(
         ),
         flip_report_worker=(
             FlipReportWorker(settings, FlipReportRepository(repository.database, settings), Msg48Client(settings))
-            if settings.flip_report_enabled and settings.openai_api_key is not None
+            if flip_reports_configured(settings)
             else None
         ),
     )

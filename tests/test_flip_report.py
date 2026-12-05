@@ -251,15 +251,44 @@ async def test_more_flips_than_the_cap_need_an_admin(settings, reports, login_se
 
 
 def test_flip_page_shows_the_form_only_when_open(settings, repository):
-    closed_settings = settings.model_copy(update={"openai_api_key": None})
+    closed_settings = settings.model_copy(update={"dashscope_api_key": None})
     with TestClient(create_app(closed_settings, ApplicationServices(repository=repository))) as client:
         page = client.get("/report/flips")
         assert "翻牌版" in page.text and "暂未开放" in page.text and 'id="flip-form"' not in page.text
         assert client.post("/api/flip-reports/sms", json={"mobile": "13800000000"}).status_code >= 400
-    open_settings = settings.model_copy(update={"openai_api_key": SecretStr("test-openai")})
+    open_settings = settings
     with TestClient(create_app(open_settings, ApplicationServices(repository=repository))) as client:
         page = client.get("/report/flips")
         assert 'id="flip-form"' in page.text and "挤下线" in page.text and "200 条" in page.text
         shared = client.get("/report/flips?job=" + "a" * 32)
         assert 'data-job-id="' + "a" * 32 in shared.text and 'id="flip-form"' not in shared.text
         assert client.get("/api/flip-reports/" + "a" * 32).status_code == 404
+
+
+class FakeDashScope:
+    def __init__(self, settings):
+        pass
+
+    async def submit_files(self, urls):
+        assert urls == ["https://mp4.48.cn/a.aac", "https://mp4.48.cn/b.aac"]
+        return "task-1"
+
+    async def file_results(self, task_id, on_progress=None):
+        await on_progress(2)
+        return [{"file_url": "https://mp4.48.cn/a.aac", "properties": {"original_duration_in_milliseconds": 53000},
+                 "transcripts": [{"text": "我会一直记得你们的"}]}]
+
+    async def close(self):
+        pass
+
+
+async def test_answers_are_transcribed_in_one_dashscope_task(settings, monkeypatch):
+    monkeypatch.setattr(flip_report, "DashScopeClient", FakeDashScope)
+    worker = flip_report.FlipReportWorker(settings, None, None)
+    flips = [flip("1", answer_type="audio", media="https://mp4.48.cn/a.aac"),
+             flip("2", answer_type="audio", media="https://mp4.48.cn/a.aac"),
+             flip("3", answer_type="video", media="https://mp4.48.cn/b.aac")]
+    transcripts, durations = await worker._transcribe_all(flips)
+    assert transcripts == {"1": "我会一直记得你们的", "2": "我会一直记得你们的"}
+    assert durations == {"1": 53.0, "2": 53.0}
+    assert worker._progress == "正在听她的回答 2/2"
