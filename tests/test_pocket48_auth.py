@@ -249,14 +249,16 @@ def loadable_credentials():
 
 
 @pytest.mark.asyncio
-async def test_failure_keeps_pocket48_reason_without_digits(settings):
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, json={"status": 400, "success": False, "message": "请升级到最新版本"})
-        )
-    )
-    client = Pocket48AuthClient(settings, identity(), client=http)
-    with pytest.raises(AppError) as captured:
-        await client.send_sms(mobile="13800138000")
-    assert "请升级到最新版本" in str(captured.value)
-    await http.aclose()
+async def test_failure_keeps_pocket48_reason_but_masks_numbers_and_tokens(settings):
+    for pocket_message, shown, hidden in (
+        ("登录失败次数过多,请24小时后再试", "登录失败次数过多,请24小时后再试", None),
+        ("13800138000 验证码错误 eyJhbGciOiJIUzI1NiJ9abc", "* 验证码错误 *", "13800138000"),
+    ):
+        http = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"status": 500, "success": False, "message": pocket_message})))
+        client = Pocket48AuthClient(settings, identity(), client=http)
+        with pytest.raises(AppError) as captured:
+            await client.send_sms(mobile="13800138000")
+        assert shown in str(captured.value)
+        assert hidden is None or hidden not in str(captured.value)
+        await http.aclose()

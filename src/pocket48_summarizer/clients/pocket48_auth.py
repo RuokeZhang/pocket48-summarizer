@@ -358,10 +358,11 @@ class Pocket48AuthClient:
                 f"口袋48{action}失败（HTTP {response.status_code}，"
                 f"业务状态 {status}）"
             )
-            # Pocket48's own reason ("验证码错误") helps the person retrying; one with digits
-            # could echo a phone number or token back, so those are left out.
-            reason = str(pocket_message or "").strip()[:60]
-            if reason and not re.search(r"\d", reason):
+            # Pocket48's own reason ("登录失败次数过多,请24小时后再试") helps the person
+            # retrying. Long digit runs and token-like strings are masked so a phone number
+            # or token is never echoed back.
+            reason = re.sub(r"\d{5,}|[A-Za-z0-9+/=_.-]{16,}", "*", str(pocket_message or "").strip())[:60]
+            if reason:
                 message = f"{message}：{reason}"
         retryable = response.status_code == 429 or response.status_code >= 500
         return ExternalServiceError(
