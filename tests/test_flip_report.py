@@ -270,19 +270,20 @@ class FakeDashScope:
         pass
 
     async def submit_files(self, urls):
-        assert urls == ["https://mp4.48.cn/a.aac", "https://mp4.48.cn/b.aac"]
-        return "task-1"
+        assert len(urls) == 1
+        return urls[0]
 
     async def file_results(self, task_id, on_progress=None):
-        await on_progress(2)
-        return [{"file_url": "https://mp4.48.cn/a.aac", "properties": {"original_duration_in_milliseconds": 53000},
+        if task_id.endswith("b.aac"):
+            raise AppError("dashscope_task_failed", "读不出来", False)
+        return [{"file_url": task_id, "properties": {"original_duration_in_milliseconds": 53000},
                  "transcripts": [{"text": "我会一直记得你们的"}]}]
 
     async def close(self):
         pass
 
 
-async def test_answers_are_transcribed_in_one_dashscope_task(settings, monkeypatch):
+async def test_each_answer_is_transcribed_once_and_failures_are_skipped(settings, monkeypatch):
     monkeypatch.setattr(flip_report, "DashScopeClient", FakeDashScope)
     worker = flip_report.FlipReportWorker(settings, None, None)
     flips = [flip("1", answer_type="audio", media="https://mp4.48.cn/a.aac"),

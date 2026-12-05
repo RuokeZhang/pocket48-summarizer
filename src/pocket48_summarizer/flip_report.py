@@ -50,7 +50,7 @@ MEDIA_BASE_URL = "https://mp4.48.cn"
 LOGIN_ATTEMPT_MAX_AGE = timedelta(minutes=10)
 SMS_COOLDOWN = timedelta(seconds=60)
 MAX_CODE_TRIES = 5
-DASHSCOPE_BATCH = 100
+TRANSCRIBE_CONCURRENCY = 10
 FLIP_REPORT_VERSION = 1
 MAX_SUMMARY_FLIPS = 220
 MAX_TEXT_CHARS = 400
@@ -903,28 +903,33 @@ class FlipReportWorker:
         urls = list(question_ids)
         if not urls:
             return transcripts, durations
+        # The site's speech model takes one file per task, so answers go in parallel.
         client = DashScopeClient(self.settings)
-        try:
-            for start in range(0, len(urls), DASHSCOPE_BATCH):
-                batch = urls[start:start + DASHSCOPE_BATCH]
+        semaphore = asyncio.Semaphore(TRANSCRIBE_CONCURRENCY)
+        done = 0
 
-                async def progress(done: int, start: int = start) -> None:
-                    self._progress = f"正在听她的回答 {start + done}/{len(urls)}"
-
+        async def one(url: str) -> None:
+            nonlocal done
+            async with semaphore:
                 try:
-                    results = await client.file_results(await client.submit_files(batch), on_progress=progress)
+                    results = await client.file_results(await client.submit_files([url]))
                 except AppError as exc:
-                    self.logger.warning("Flip transcription batch failed: %s %s", exc.code, exc.message)
-                    continue
-                for result in results:
-                    text = "".join(str(item.get("text") or "") for item in result.get("transcripts") or []
-                                   if isinstance(item, dict)).strip()
-                    milliseconds = (result.get("properties") or {}).get("original_duration_in_milliseconds")
-                    for question_id in question_ids.get(str(result.get("file_url")), []):
-                        if text:
-                            transcripts[question_id] = text[:2000]
-                        if milliseconds:
-                            durations[question_id] = float(milliseconds) / 1000
+                    self.logger.warning("Flip transcription failed: %s %s", exc.code, exc.message)
+                    results = []
+                done += 1
+                self._progress = f"正在听她的回答 {done}/{len(urls)}"
+            for result in results:
+                text = "".join(str(item.get("text") or "") for item in result.get("transcripts") or []
+                               if isinstance(item, dict)).strip()
+                milliseconds = (result.get("properties") or {}).get("original_duration_in_milliseconds")
+                for question_id in question_ids[url]:
+                    if text:
+                        transcripts[question_id] = text[:2000]
+                    if milliseconds:
+                        durations[question_id] = float(milliseconds) / 1000
+
+        try:
+            await asyncio.gather(*(one(url) for url in urls))
         finally:
             await client.close()
         return transcripts, durations
