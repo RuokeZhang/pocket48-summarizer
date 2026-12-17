@@ -274,12 +274,13 @@ async def test_retries_http_403_without_echoing_response(settings):
 
 
 @pytest.mark.asyncio
-async def test_treats_business_401004_as_expired_token(settings):
+@pytest.mark.parametrize("business_status", [401003, 401004])
+async def test_treats_expired_or_replaced_token_as_login_required(settings, business_status):
     http = httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda _: httpx.Response(
                 200,
-                json={"status": 401004, "message": "token invalid"},
+                json={"status": business_status, "message": "授权已过期，请重新登陆"},
             )
         )
     )

@@ -655,7 +655,9 @@ class Pocket48VoiceClient:
     def _response_error(
         response: httpx.Response, envelope_status: int | None
     ) -> ExternalServiceError:
-        if response.status_code == 401 or envelope_status == 401004:
+        # 401003 "授权已过期，请重新登陆" is the token simply expiring; 401004 is it being
+        # replaced by another login. Both need a new manual login.
+        if response.status_code == 401 or envelope_status in {401003, 401004}:
             return ExternalServiceError(
                 "room_voice_auth_required",
                 "口袋48账号 token 已失效；已停止，请人工重新登录",
