@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from pocket48_summarizer.errors import ExternalServiceError
@@ -612,3 +614,95 @@ def test_repair_skips_items_whose_evidence_is_unknown():
     )
 
     assert repaired is item
+
+
+class EchoChunkLLM:
+    def __init__(self):
+        self.chunk_calls = 0
+        self.final_calls = 0
+
+    async def chat_json(self, *, user_prompt, response_model, **_):
+        windows = [
+            (int(sequence), int(start), int(end))
+            for sequence, start, end in re.findall(
+                r'<segment id="(\d+)" start_ms="(\d+)" end_ms="(\d+)"',
+                user_prompt,
+            )
+        ]
+        if response_model is ChunkSummary:
+            self.chunk_calls += 1
+            first, last = windows[0], windows[-1]
+            return {
+                "start_ms": first[1],
+                "end_ms": last[2],
+                "summary": "成员聊了近况。",
+                "topics": [],
+                "timeline_candidates": [
+                    {
+                        "start_ms": first[1],
+                        "end_ms": first[2],
+                        "title": "近况",
+                        "detail": "成员聊了近况。",
+                        "evidence_segment_ids": [first[0]],
+                    }
+                ],
+                "highlight_candidates": [],
+                "verification_needed": [],
+                "evidence_segment_ids": [first[0]],
+            }
+        self.final_calls += 1
+        return {
+            "overview": "成员聊了近况。",
+            "timeline": [],
+            "topics": [],
+            "highlights": [],
+            "danmaku_peak_summaries": [],
+            "verification_needed": [],
+        }
+
+
+@pytest.mark.asyncio
+async def test_closed_chunks_summarized_while_recording_are_reused(
+    settings, repository
+):
+    job, _ = repository.create_or_get_job(
+        "https://h5.48.cn/2019appshare/memberLiveShare/index.html?id=123456",
+        "123456",
+    )
+    minute_ms = 60_000
+    segments = [
+        TranscriptSegment(
+            sequence=index + 1,
+            start_ms=index * minute_ms,
+            end_ms=index * minute_ms + 50_000,
+            text=f"第{index + 1}分钟的内容。",
+        )
+        for index in range(20)
+    ]
+    llm = EchoChunkLLM()
+    service = SummarizationService(settings, repository, llm)
+
+    await service.summarize_closed_chunks(
+        job_id=job.id, segments=segments[:13]
+    )
+    calls_while_recording = llm.chunk_calls
+    await service.summarize(
+        job_id=job.id,
+        live_id=job.live_id,
+        title="测试",
+        member_name="成员",
+        segments=segments,
+        peaks=[],
+    )
+
+    all_chunks = build_transcript_chunks(
+        segments,
+        max_chars=settings.llm_max_input_chars,
+        max_duration_ms=round(
+            settings.llm_chunk_max_duration_minutes * minute_ms
+        ),
+        overlap_segments=settings.llm_chunk_overlap_segments,
+    )
+    assert calls_while_recording >= 1
+    assert llm.chunk_calls == len(all_chunks)
+    assert llm.final_calls == 1

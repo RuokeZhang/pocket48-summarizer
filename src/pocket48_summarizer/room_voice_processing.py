@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+import uuid
 from pathlib import Path
 
 from .clients.dashscope import DashScopeClient
@@ -9,11 +11,16 @@ from .clients.oss_store import OSSStore
 from .config import Settings
 from .errors import AppError
 from .media.ffmpeg import FFmpegRunner
-from .models import RoomVoiceProcessingRecord, RoomVoiceProcessingStage
+from .models import (
+    RoomVoiceProcessingRecord,
+    RoomVoiceProcessingStage,
+    TranscriptSegment,
+)
 from .parsing.transcript import normalize_asr_result
 from .repository import JobRepository
 from .room_voice_messages import ROOM_VOICE_MESSAGES_VERSION
 from .room_voice_admin import (
+    ACTIVE_SESSION_STATES,
     list_processable_capture_sessions,
     safe_capture_segment_path,
 )
@@ -22,6 +29,7 @@ from .summarization.service import SummarizationService
 from .vocabulary import VocabularyManager
 
 LOGGER = logging.getLogger(__name__)
+LIVE_RETRY_SECONDS = 300
 
 
 class RoomVoiceSummaryRepository:
@@ -31,9 +39,15 @@ class RoomVoiceSummaryRepository:
     def get_summary_chunks(
         self, session_id: str, prompt_version: str
     ) -> dict[int, tuple[str, str]]:
-        return self.repository.get_room_voice_summary_chunks(
-            session_id, prompt_version
+        chunks = self.repository.get_room_voice_summary_chunks(
+            session_id, prompt_version, live=True
         )
+        chunks.update(
+            self.repository.get_room_voice_summary_chunks(
+                session_id, prompt_version
+            )
+        )
+        return chunks
 
     def save_summary_chunk(
         self,
@@ -53,6 +67,8 @@ class RoomVoiceSummaryRepository:
             prompt_version,
             input_hash,
             response_json,
+            live=self.repository.get_room_voice_processing(session_id)
+            is None,
         )
 
 
@@ -75,6 +91,8 @@ class RoomVoiceProcessingService:
         self.dashscope = dashscope
         self.summarizer = summarizer
         self.vocabulary = vocabulary
+        self._live_failed_at: dict[tuple[str, str], float] = {}
+        self._live_summarized_segments: dict[str, int] = {}
 
     def discover_sessions(self) -> int:
         discovered = 0
@@ -112,9 +130,56 @@ class RoomVoiceProcessingService:
                 discovered += 1
         return discovered
 
+    async def process_live_sessions(self) -> None:
+        for session in list_processable_capture_sessions(
+            self.settings.room_voice_path, ACTIVE_SESSION_STATES
+        ):
+            segment_names = [segment.name for segment in session.segments]
+            if not await self._transcribe_segments(
+                session.session_id, segment_names, retry_failed=False
+            ):
+                continue
+            if (
+                self._live_summarized_segments.get(session.session_id)
+                == len(segment_names)
+            ):
+                continue
+            self._live_summarized_segments[session.session_id] = len(
+                segment_names
+            )
+            transcript = self._assemble_transcript(
+                session.session_id, segment_names
+            )
+            if transcript:
+                await self.summarizer.summarize_closed_chunks(
+                    job_id=session.session_id, segments=transcript
+                )
+
     async def run(self, session_id: str) -> None:
         job = self._require_job(session_id)
-        if not job.asr_raw_json:
+        if (
+            not job.asr_raw_json
+            and not job.dashscope_task_id
+            and self.repository.count_room_voice_transcript(session_id) == 0
+        ):
+            self.repository.set_room_voice_processing_stage(
+                session_id,
+                RoomVoiceProcessingStage.TRANSCRIBING,
+                35,
+                "正在识别剩余的上麦录音分段",
+            )
+            segment_names = [path.name for path in self._segment_paths(job)]
+            if await self._transcribe_segments(
+                session_id, segment_names, retry_failed=True
+            ):
+                self.repository.replace_room_voice_transcript(
+                    session_id,
+                    self._assemble_transcript(session_id, segment_names),
+                )
+        if (
+            not job.asr_raw_json
+            and self.repository.count_room_voice_transcript(session_id) == 0
+        ):
             audio_path = (
                 Path(job.audio_path)
                 if job.audio_path and Path(job.audio_path).is_file()
@@ -310,6 +375,116 @@ class RoomVoiceProcessingService:
 
     async def cleanup_failed_artifacts(self, session_id: str) -> None:
         await self._cleanup_media(session_id)
+
+    async def _transcribe_segments(
+        self,
+        session_id: str,
+        segment_names: list[str],
+        *,
+        retry_failed: bool,
+    ) -> bool:
+        saved = self.repository.get_room_voice_segment_asr(session_id)
+        for segment_name in segment_names:
+            if segment_name in saved:
+                continue
+            failed_at = self._live_failed_at.get((session_id, segment_name))
+            if (
+                not retry_failed
+                and failed_at is not None
+                and time.monotonic() - failed_at < LIVE_RETRY_SECONDS
+            ):
+                return False
+            segment_path = safe_capture_segment_path(
+                self.settings.room_voice_path, session_id, segment_name
+            )
+            if segment_path is None:
+                return False
+            try:
+                await self._transcribe_segment(session_id, segment_path)
+            except AppError as exc:
+                self._live_failed_at[(session_id, segment_name)] = (
+                    time.monotonic()
+                )
+                LOGGER.warning(
+                    "Room voice segment transcription failed",
+                    extra={
+                        "session_id": session_id,
+                        "segment": segment_name,
+                        "error_code": exc.code,
+                    },
+                )
+                return False
+        return True
+
+    async def _transcribe_segment(
+        self, session_id: str, segment_path: Path
+    ) -> None:
+        object_key = self.oss.room_voice_segment_object_key(
+            session_id, f"{uuid.uuid4().hex}-{segment_path.name}"
+        )
+        await self.oss.upload(segment_path, object_key)
+        try:
+            signed_url = await self.oss.signed_get_url(object_key)
+            active_vocabulary = (
+                await self.vocabulary.ensure_current()
+                if self.vocabulary
+                else None
+            )
+            task_id, _ = await self.dashscope.submit(
+                signed_url,
+                vocabulary_id=(
+                    active_vocabulary.vocabulary_id
+                    if active_vocabulary
+                    else None
+                ),
+            )
+            asr_payload = await self.dashscope.wait_for_result(task_id)
+        finally:
+            try:
+                await self.oss.delete(object_key)
+            except AppError as exc:
+                LOGGER.warning(
+                    "Unable to delete room voice segment ASR object",
+                    extra={"session_id": session_id, "error_code": exc.code},
+                )
+        self.repository.save_room_voice_segment_asr(
+            session_id,
+            segment_path.name,
+            json.dumps(
+                redact_signed_urls(asr_payload),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+        )
+
+    def _assemble_transcript(
+        self, session_id: str, segment_names: list[str]
+    ) -> list[TranscriptSegment]:
+        saved = self.repository.get_room_voice_segment_asr(session_id)
+        transcript: list[TranscriptSegment] = []
+        offset_ms = 0
+        for segment_name in segment_names:
+            asr_payload = json.loads(saved[segment_name])
+            try:
+                sentences = normalize_asr_result(asr_payload)
+            except AppError as exc:
+                if exc.code != "empty_transcript":
+                    raise
+                sentences = []
+            for sentence in sentences:
+                transcript.append(
+                    sentence.model_copy(
+                        update={
+                            "sequence": len(transcript) + 1,
+                            "start_ms": sentence.start_ms + offset_ms,
+                            "end_ms": sentence.end_ms + offset_ms,
+                        }
+                    )
+                )
+            offset_ms += asr_payload.get("properties", {}).get(
+                "original_duration_in_milliseconds"
+            ) or (self.settings.pocket48_voice_segment_seconds * 1000)
+        return transcript
 
     def _segment_paths(
         self, job: RoomVoiceProcessingRecord

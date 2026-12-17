@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from pocket48_summarizer.errors import ExternalServiceError
 from pocket48_summarizer.models import (
     FinalSummary,
     HighlightItem,
@@ -31,12 +32,16 @@ class FakeOSS:
     def __init__(self):
         self.uploaded: list[tuple[Path, str]] = []
         self.deleted: list[str] = []
+        self.objects: dict[str, bytes] = {}
 
     def room_voice_object_key(self, session_id):
         return f"temporary/room-voice/{session_id}/audio.mp3"
 
+    def room_voice_segment_object_key(self, session_id, file_name):
+        return f"temporary/room-voice/{session_id}/{file_name}"
+
     async def upload(self, path, key):
-        assert path.read_bytes() == b"combined-audio"
+        self.objects[key] = path.read_bytes()
         self.uploaded.append((path, key))
 
     async def signed_get_url(self, key):
@@ -47,28 +52,35 @@ class FakeOSS:
 
 
 class FakeDashScope:
-    def __init__(self):
-        self.submitted_url = None
+    def __init__(self, oss, failing_audio=()):
+        self.oss = oss
+        self.failing_audio = set(failing_audio)
 
     async def submit(self, url, *, vocabulary_id=None):
-        self.submitted_url = url
         assert vocabulary_id == "vocabulary-1"
-        return "task-1", "PENDING"
+        key = url.removeprefix("https://oss.example/").split("?")[0]
+        return key, "PENDING"
 
     async def wait_for_result(self, task_id, on_status=None):
-        assert task_id == "task-1"
+        audio = self.oss.objects[task_id]
+        if audio in self.failing_audio:
+            raise ExternalServiceError(
+                "dashscope_result_missing", "识别失败", True
+            )
         if on_status:
             await on_status("SUCCEEDED")
+        text = (
+            "大家好，今天聊聊最近的安排。"
+            if audio == b"combined-audio"
+            else f"{audio.decode()}的内容。"
+        )
         return {
-            "file_url": "https://oss.example/audio.mp3?signature=secret",
+            "file_url": f"https://oss.example/{task_id}?signature=secret",
+            "properties": {"original_duration_in_milliseconds": 300_000},
             "transcripts": [
                 {
                     "sentences": [
-                        {
-                            "begin_time": 0,
-                            "end_time": 5000,
-                            "text": "大家好，今天聊聊最近的安排。",
-                        }
+                        {"begin_time": 1000, "end_time": 5000, "text": text}
                     ]
                 }
             ],
@@ -87,6 +99,12 @@ class FakeVocabulary:
 class FakeSummarizer:
     def __init__(self):
         self.segments = []
+        self.closed_chunk_segments = []
+        self.closed_chunk_calls = 0
+
+    async def summarize_closed_chunks(self, *, job_id, segments):
+        self.closed_chunk_segments = segments
+        self.closed_chunk_calls += 1
 
     async def summarize(self, **kwargs):
         self.segments = kwargs["segments"]
@@ -126,15 +144,15 @@ class FakeSummarizer:
         )
 
 
-def write_session(settings, session_id):
+def write_session(settings, session_id, *, status="ended", segment_count=2):
     session_path = settings.room_voice_path / session_id
-    session_path.mkdir(parents=True, mode=0o700)
+    session_path.mkdir(parents=True, mode=0o700, exist_ok=True)
     session_path.chmod(0o700)
     segments_path = session_path / "segments"
-    segments_path.mkdir(mode=0o700)
+    segments_path.mkdir(mode=0o700, exist_ok=True)
     segments_path.chmod(0o700)
     total_bytes = 0
-    for index in range(2):
+    for index in range(segment_count):
         segment = segments_path / f"segment-{index:06d}.mp3"
         segment.write_bytes(f"segment-{index}".encode())
         segment.chmod(0o600)
@@ -149,10 +167,10 @@ def write_session(settings, session_id):
                 "member_id": "530390",
                 "channel_id": "1230624",
                 "server_id": "6227955",
-                "status": "ended",
+                "status": status,
                 "started_at": "2026-09-01T14:57:05+00:00",
                 "ended_at": "2026-09-01T15:16:26+00:00",
-                "segment_count": 2,
+                "segment_count": segment_count,
                 "total_bytes": total_bytes,
             }
         ),
@@ -169,7 +187,7 @@ async def test_discovers_and_processes_completed_room_voice_session(
     write_session(settings, session_id)
     ffmpeg = FakeFFmpeg()
     oss = FakeOSS()
-    dashscope = FakeDashScope()
+    dashscope = FakeDashScope(oss)
     summarizer = FakeSummarizer()
     service = RoomVoiceProcessingService(
         settings=settings,
@@ -191,18 +209,99 @@ async def test_discovers_and_processes_completed_room_voice_session(
     completed = repository.get_room_voice_processing(session_id)
     assert completed and completed.status == "completed"
     assert completed.progress_percent == 100
-    assert repository.count_room_voice_transcript(session_id) == 1
-    assert repository.get_room_voice_transcript(session_id)[0].text == (
-        "大家好，今天聊聊最近的安排。"
-    )
+    transcript = repository.get_all_room_voice_transcript(session_id)
+    assert [(item.sequence, item.start_ms, item.text) for item in transcript] == [
+        (1, 1000, "segment-0的内容。"),
+        (2, 301_000, "segment-1的内容。"),
+    ]
     assert completed.summary_json
-    assert len(ffmpeg.inputs) == 2
-    assert len(oss.uploaded) == 1
-    assert len(oss.deleted) == 1
-    assert completed.audio_path is None
+    assert ffmpeg.inputs == []
+    assert len(oss.uploaded) == 2
+    assert len(oss.deleted) == 2
     assert completed.oss_object_key is None
-    assert "signature=secret" not in (completed.asr_raw_json or "")
+    saved = repository.get_room_voice_segment_asr(session_id)
+    assert "signature=secret" not in "".join(saved.values())
     assert summarizer.segments[0].sequence == 1
+
+
+@pytest.mark.asyncio
+async def test_transcribes_closed_segments_while_recording(
+    settings, repository
+):
+    session_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    write_session(settings, session_id, status="recording", segment_count=3)
+    oss = FakeOSS()
+    summarizer = FakeSummarizer()
+    service = RoomVoiceProcessingService(
+        settings=settings,
+        repository=repository,
+        ffmpeg=FakeFFmpeg(),
+        oss=oss,
+        dashscope=FakeDashScope(oss),
+        summarizer=summarizer,
+        vocabulary=FakeVocabulary(),
+    )
+
+    await service.process_live_sessions()
+    await service.process_live_sessions()
+
+    assert sorted(repository.get_room_voice_segment_asr(session_id)) == [
+        "segment-000000.mp3",
+        "segment-000001.mp3",
+    ]
+    assert len(oss.uploaded) == 2
+    assert summarizer.closed_chunk_calls == 1
+    assert [item.start_ms for item in summarizer.closed_chunk_segments] == [
+        1000,
+        301_000,
+    ]
+
+    write_session(settings, session_id, segment_count=3)
+    service.discover_sessions()
+    repository.claim_next_room_voice_processing("worker-1", 120)
+    await service.run(session_id)
+
+    assert len(oss.uploaded) == 3
+    assert [item.start_ms for item in summarizer.segments] == [
+        1000,
+        301_000,
+        601_000,
+    ]
+    completed = repository.get_room_voice_processing(session_id)
+    assert completed and completed.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_falls_back_to_whole_recording_when_a_segment_fails(
+    settings, repository
+):
+    session_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    write_session(settings, session_id)
+    ffmpeg = FakeFFmpeg()
+    oss = FakeOSS()
+    summarizer = FakeSummarizer()
+    service = RoomVoiceProcessingService(
+        settings=settings,
+        repository=repository,
+        ffmpeg=ffmpeg,
+        oss=oss,
+        dashscope=FakeDashScope(oss, failing_audio={b"segment-1"}),
+        summarizer=summarizer,
+        vocabulary=FakeVocabulary(),
+    )
+    service.discover_sessions()
+    repository.claim_next_room_voice_processing("worker-1", 120)
+
+    await service.run(session_id)
+
+    completed = repository.get_room_voice_processing(session_id)
+    assert completed and completed.status == "completed"
+    assert len(ffmpeg.inputs) == 2
+    assert [item.text for item in summarizer.segments] == [
+        "大家好，今天聊聊最近的安排。"
+    ]
+    assert completed.audio_path is None
+    assert "signature=secret" not in (completed.asr_raw_json or "")
 
 
 def test_room_voice_processing_failure_can_be_retried(
@@ -215,7 +314,7 @@ def test_room_voice_processing_failure_can_be_retried(
         repository=repository,
         ffmpeg=FakeFFmpeg(),
         oss=FakeOSS(),
-        dashscope=FakeDashScope(),
+        dashscope=FakeDashScope(FakeOSS()),
         summarizer=FakeSummarizer(),
     )
     service.discover_sessions()

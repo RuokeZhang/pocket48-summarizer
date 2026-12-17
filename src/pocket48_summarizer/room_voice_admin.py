@@ -474,6 +474,7 @@ def list_safe_capture_sessions(
 
 def list_processable_capture_sessions(
     root: Path,
+    states: set[str] = PROCESSABLE_SESSION_STATES,
 ) -> list[SafeCaptureSession]:
     if not root.is_dir():
         return []
@@ -500,7 +501,7 @@ def list_processable_capture_sessions(
         )
         if (
             summary is not None
-            and summary.status in PROCESSABLE_SESSION_STATES
+            and summary.status in states
             and summary.segments
         ):
             sessions.append(summary)

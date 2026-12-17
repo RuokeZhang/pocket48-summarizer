@@ -24,6 +24,9 @@ from .translation import SubtitleTranslationService
 from .vocabulary import VocabularyManager
 
 
+LIVE_ROOM_VOICE_POLL_SECONDS = 30
+
+
 class DurableWorker:
     def __init__(
         self,
@@ -49,6 +52,7 @@ class DurableWorker:
         self._wake = asyncio.Event()
         self._stopping = asyncio.Event()
         self._task: asyncio.Task | None = None
+        self._live_room_voice_task: asyncio.Task | None = None
         self._last_cleanup = 0.0
         self._last_member_catalog_check: float | None = None
         self._last_replay_watch_check: float | None = None
@@ -72,10 +76,22 @@ class DurableWorker:
         self._task = asyncio.create_task(
             self._run(), name="pocket48-durable-worker"
         )
+        if self.room_voice_processor is not None:
+            self._live_room_voice_task = asyncio.create_task(
+                self._run_live_room_voice(),
+                name="pocket48-live-room-voice",
+            )
 
     async def stop(self) -> None:
         self._stopping.set()
         self._wake.set()
+        if self._live_room_voice_task is not None:
+            self._live_room_voice_task.cancel()
+            try:
+                await self._live_room_voice_task
+            except asyncio.CancelledError:
+                pass
+            self._live_room_voice_task = None
         if self._task is not None:
             self._task.cancel()
             try:
@@ -93,6 +109,20 @@ class DurableWorker:
 
     def notify(self) -> None:
         self._wake.set()
+
+    async def _run_live_room_voice(self) -> None:
+        while not self._stopping.is_set():
+            try:
+                await self.room_voice_processor.process_live_sessions()
+            except Exception:
+                self.logger.exception("Live room voice processing failed")
+            try:
+                await asyncio.wait_for(
+                    self._stopping.wait(),
+                    timeout=LIVE_ROOM_VOICE_POLL_SECONDS,
+                )
+            except TimeoutError:
+                pass
 
     async def _run(self) -> None:
         while not self._stopping.is_set():

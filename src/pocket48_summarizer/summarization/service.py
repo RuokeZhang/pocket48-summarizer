@@ -18,7 +18,7 @@ from ..models import (
     TimelineItem,
     TranscriptSegment,
 )
-from .chunking import build_transcript_chunks
+from .chunking import TranscriptChunk, build_transcript_chunks
 from .prompts import (
     MAX_TIMELINE_EVENT_DURATION_MS,
     PROMPT_VERSION,
@@ -82,6 +82,61 @@ class SummarizationService:
             segment.sequence: (segment.start_ms, segment.end_ms)
             for segment in segments
         }
+        chunk_summaries = await self._summarize_chunks(
+            job_id, chunks, segment_windows, on_progress
+        )
+        valid_segment_ids = {segment.sequence for segment in segments}
+        summary = await self._request_final(
+            chunk_summaries,
+            peaks,
+            valid_segment_ids,
+            segment_windows,
+        )
+        summary = summary.model_copy(
+            update={
+                "timeline": self._balanced_timeline(
+                    summary.timeline,
+                    chunk_summaries,
+                )
+            }
+        )
+        markdown = render_summary_markdown(
+            summary,
+            title=title,
+            member_name=member_name,
+            live_id=live_id,
+        )
+        return summary, markdown
+
+    async def summarize_closed_chunks(
+        self, *, job_id: str, segments: list[TranscriptSegment]
+    ) -> None:
+        # Chunks are cut greedily from the start, so every chunk but the last
+        # of a transcript still being recorded is identical in the final one
+        # and summarize() reuses its cached summary.
+        chunks = build_transcript_chunks(
+            segments,
+            max_chars=self.settings.llm_max_input_chars,
+            max_duration_ms=round(
+                self.settings.llm_chunk_max_duration_minutes * 60 * 1000
+            ),
+            overlap_segments=self.settings.llm_chunk_overlap_segments,
+        )
+        segment_windows = {
+            segment.sequence: (segment.start_ms, segment.end_ms)
+            for segment in segments
+        }
+        await self._summarize_chunks(
+            job_id, chunks[:-1], segment_windows, None
+        )
+
+    async def _summarize_chunks(
+        self,
+        job_id: str,
+        chunks: list[TranscriptChunk],
+        segment_windows: dict[int, tuple[int, int]],
+        on_progress: ProgressCallback | None,
+    ) -> list[ChunkSummary]:
         saved = self.repository.get_summary_chunks(job_id, PROMPT_VERSION)
         chunk_summaries: list[ChunkSummary] = []
         for chunk in chunks:
@@ -140,28 +195,7 @@ class SummarizationService:
             chunk_summaries.append(chunk_summary)
             if on_progress:
                 await on_progress(len(chunk_summaries), len(chunks))
-        valid_segment_ids = {segment.sequence for segment in segments}
-        summary = await self._request_final(
-            chunk_summaries,
-            peaks,
-            valid_segment_ids,
-            segment_windows,
-        )
-        summary = summary.model_copy(
-            update={
-                "timeline": self._balanced_timeline(
-                    summary.timeline,
-                    chunk_summaries,
-                )
-            }
-        )
-        markdown = render_summary_markdown(
-            summary,
-            title=title,
-            member_name=member_name,
-            live_id=live_id,
-        )
-        return summary, markdown
+        return chunk_summaries
 
     async def _request_chunk(
         self,

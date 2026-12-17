@@ -2850,6 +2850,31 @@ class JobRepository:
                 (payload, utcnow(), session_id),
             )
 
+    def save_room_voice_segment_asr(
+        self, session_id: str, segment_name: str, payload: str
+    ) -> None:
+        with self.database.connect() as connection:
+            connection.execute(
+                """
+                INSERT OR REPLACE INTO room_voice_segment_asr (
+                    session_id, segment_name, asr_raw_json, created_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (session_id, segment_name, payload, utcnow()),
+            )
+
+    def get_room_voice_segment_asr(self, session_id: str) -> dict[str, str]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT segment_name, asr_raw_json
+                FROM room_voice_segment_asr
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchall()
+        return {row["segment_name"]: row["asr_raw_json"] for row in rows}
+
     def replace_room_voice_transcript(
         self,
         session_id: str,
@@ -2935,11 +2960,18 @@ class JobRepository:
         prompt_version: str,
         input_hash: str,
         response_json: str,
+        *,
+        live: bool = False,
     ) -> None:
+        table = (
+            "room_voice_live_summary_chunks"
+            if live
+            else "room_voice_summary_chunks"
+        )
         with self.database.connect() as connection:
             connection.execute(
-                """
-                INSERT INTO room_voice_summary_chunks (
+                f"""
+                INSERT INTO {table} (
                     session_id, chunk_index, start_ms, end_ms,
                     prompt_version, input_hash, response_json, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -2964,13 +2996,18 @@ class JobRepository:
             )
 
     def get_room_voice_summary_chunks(
-        self, session_id: str, prompt_version: str
+        self, session_id: str, prompt_version: str, *, live: bool = False
     ) -> dict[int, tuple[str, str]]:
+        table = (
+            "room_voice_live_summary_chunks"
+            if live
+            else "room_voice_summary_chunks"
+        )
         with self.database.connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT chunk_index, input_hash, response_json
-                FROM room_voice_summary_chunks
+                FROM {table}
                 WHERE session_id = ? AND prompt_version = ?
                 """,
                 (session_id, prompt_version),
